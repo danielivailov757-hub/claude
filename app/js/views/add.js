@@ -24,7 +24,17 @@
       notes: '',
       mfe: '',
       movedToBE: false,
+      // An account picked in the form sticks for the next trade; otherwise follow the switcher.
+      accountId: prev && prev.accountPicked ? prev.accountId : null,
+      accountPicked: !!(prev && prev.accountPicked),
     };
+  }
+
+  const NEW_ACCOUNT = '__new__';
+  function accountOptions(keep) {
+    return App.activeAccounts(keep)
+      .map((a) => [a.id, a.name + ' · ' + App.A.TYPE_LABELS[a.type] + (a.archived ? ' (archived)' : '')])
+      .concat([[NEW_ACCOUNT, '+ New account…']]);
   }
 
   function toForm(t) {
@@ -43,6 +53,13 @@
     if (!editing && !App.addDraft) App.addDraft = newDraft();
     const d = editing ? toForm(editing) : App.addDraft;
     if (!st.instruments[d.instrument]) d.instrument = st.defaultInstrument;
+    if (!editing) {
+      const picked = d.accountPicked && App.account(d.accountId);
+      if (!picked || picked.archived) {
+        d.accountId = App.defaultAddAccount();
+        d.accountPicked = false;
+      }
+    } else if (!App.account(d.accountId)) d.accountId = App.defaultAddAccount();
     const instruments = Object.keys(st.instruments);
     const setups = App.allSetups();
     if (d.setup && !setups.includes(d.setup)) setups.push(d.setup);
@@ -51,6 +68,10 @@
     el.innerHTML = `
       <form id="trade-form" autocomplete="off" novalidate>
         <section class="card stack">
+          <div>
+            <label class="field"><span>Account <span id="acc-dot"></span></span><select id="acc-sel" aria-describedby="acc-warn">${App.options(accountOptions(d.accountId), d.accountId)}</select></label>
+            <div class="warnline" id="acc-warn" hidden></div>
+          </div>
           <label class="field"><span>Date &amp; time</span><input type="datetime-local" data-k="datetime" required></label>
           <div class="seg" id="seg-inst">${instruments.map((i) => `<button type="button" data-v="${esc(i)}">${esc(i)}</button>`).join('')}</div>
           <div class="seg side" id="seg-side"><button type="button" data-v="long">LONG</button><button type="button" data-v="short">SHORT</button></div>
@@ -125,6 +146,27 @@
         ${warn ? `<div class="warnline">⚠ ${esc(warn)}</div>` : ''}`;
     }
 
+    const accSel = App.$('#acc-sel', form);
+    function paintAccount() {
+      const a = App.account(d.accountId);
+      App.$('#acc-dot', form).innerHTML = a ? App.accountDot(a) : '';
+      const w = App.$('#acc-warn', form);
+      w.hidden = !(a && App.A.isSampleAccount(a));
+      w.textContent = 'Sample account: left out of “All accounts”, and Clear sample data deletes its trades.';
+    }
+    accSel.addEventListener('change', async () => {
+      if (accSel.value === NEW_ACCOUNT) {
+        accSel.value = d.accountId;
+        const acc = await App.newAccountDialog();
+        if (!acc) return;
+        d.accountId = acc.id;
+        accSel.innerHTML = App.options(accountOptions(acc.id), acc.id);
+      } else d.accountId = accSel.value;
+      d.accountPicked = true;
+      paintAccount();
+    });
+    paintAccount();
+
     App.bind(form, d, () => update());
     App.seg(form, '#seg-inst', d.instrument, (v) => {
       d.instrument = v;
@@ -177,6 +219,7 @@
       const mfe = App.parseNum(d.mfe);
       const contracts = Math.round(Number(d.contracts) || 0);
       const bad = [];
+      if (!App.account(d.accountId)) return App.toast('Pick an account');
       if (!d.datetime) bad.push('datetime');
       if (entry == null) bad.push('entry');
       if (exit == null) bad.push('exit');
@@ -188,6 +231,7 @@
       }
       const trade = Object.assign({}, editing || {}, {
         id: editing ? editing.id : App.uid(),
+        accountId: d.accountId,
         datetime: d.datetime,
         instrument: d.instrument,
         side: d.side,
@@ -208,8 +252,12 @@
       if (trade.setup) st.lastSetup = trade.setup;
       App.saveSettings();
       if (!App.saveTrades()) return;
+      if (!editing) {
+        App.state.view.lastAccount = trade.accountId;
+        App.saveView();
+      }
       const c = S.computeTrade(trade, st);
-      App.toast(`Saved · ${fmt.usd(c.netUsd, { sign: true })} ${c.outcome}`);
+      App.toast(`Saved to ${App.account(trade.accountId).name} · ${fmt.usd(c.netUsd, { sign: true })} ${c.outcome}`);
       if (editing) {
         history.back();
       } else {
@@ -221,8 +269,9 @@
 
     const del = App.$('#del', el);
     if (del) {
-      del.addEventListener('click', () => {
-        if (!confirm('Delete this trade?')) return;
+      del.addEventListener('click', async () => {
+        const ok = await App.confirm({ title: 'Delete this trade?', message: 'This can’t be undone.', ok: 'Delete trade', danger: true });
+        if (!ok) return;
         App.state.trades = App.state.trades.filter((t) => t.id !== editing.id);
         App.saveTrades();
         App.toast('Trade deleted');
