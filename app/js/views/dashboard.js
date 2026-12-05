@@ -6,18 +6,77 @@
   const fmt = App.fmt;
   const esc = App.esc;
 
+  /** Empty state for the selected account (or for the whole app when nothing is logged yet). */
   function emptyState() {
+    const A = App.A;
+    const acc = App.currentAccount();
+    const sampleN = App.sampleTradeCount();
+    if (!App.computed().length || (acc && A.isSampleAccount(acc))) {
+      return `
+      <section class="card empty">
+        ${App.emptyIcon('chart')}
+        <h2>${acc ? 'No trades in ' + esc(acc.name) : 'No trades yet'}</h2>
+        <p>${acc && A.isSampleAccount(acc) ? 'Load 1,000 sample trades into this account to explore every stat. They stay out of your real accounts.' : "Log your first trade, import your broker's CSV, or load 1,000 sample trades to explore every stat."}</p>
+        <div class="stack">
+          <button class="btn btn-primary btn-block" data-sample>Generate 1,000 sample trades</button>
+          <a class="btn btn-block" href="#/add">Add a trade</a>
+          <a class="btn btn-block" href="#/import">Import CSV</a>
+        </div>
+      </section>`;
+    }
+    if (!acc && sampleN) {
+      return `
+      <section class="card empty">
+        ${App.emptyIcon('chart')}
+        <h2>No real trades yet</h2>
+        <p>Your ${fmt.int(sampleN)} sample trades are in a sample account, and “All accounts” leaves sample accounts out.</p>
+        <div class="stack">
+          <button class="btn btn-primary btn-block" data-view-sample>View the sample account</button>
+          <button class="btn btn-block" data-include>Include sample in All accounts</button>
+          <a class="btn btn-block" href="#/add">Add a real trade</a>
+        </div>
+      </section>`;
+    }
     return `
       <section class="card empty">
         ${App.emptyIcon('chart')}
-        <h2>No trades yet</h2>
-        <p>Log your first trade, import your broker's CSV, or load 1,000 sample trades to explore every stat.</p>
+        <h2>No trades in ${esc(acc ? acc.name : 'these accounts')}</h2>
+        <p>Add a trade or import a CSV into this account, or switch accounts with the button at the top.</p>
         <div class="stack">
           <a class="btn btn-primary btn-block" href="#/add">Add a trade</a>
           <a class="btn btn-block" href="#/import">Import CSV</a>
-          <button class="btn btn-block" data-sample>Generate 1,000 sample trades</button>
         </div>
       </section>`;
+  }
+
+  /** Reminder that the numbers on screen include sample data. */
+  function sampleNote() {
+    const A = App.A;
+    const acc = App.currentAccount();
+    const showing = acc ? A.isSampleAccount(acc) : App.state.view.includeSample && App.sampleTradeCount() > 0;
+    if (!showing) return '';
+    return `<div class="callout sample-note"><b>Sample data.</b> ${
+      acc ? `“${esc(acc.name)}” is a sample account, so “All accounts” leaves it out.` : 'All accounts currently includes your sample accounts.'
+    }<div class="row"><button class="btn btn-sm btn-danger" data-clear-sample>Clear sample data</button></div></div>`;
+  }
+
+  function wireEmpty(el) {
+    const on = (sel, fn) => {
+      const b = App.$(sel, el);
+      if (b) b.addEventListener('click', fn);
+    };
+    on('[data-sample]', () => App.generateSamples());
+    on('[data-view-sample]', () => {
+      const r = App.A.ensureSampleAccount(App.state.accounts);
+      App.setAccount(r.account.id);
+      App.rerender();
+    });
+    on('[data-include]', () => {
+      App.state.view.includeSample = true;
+      App.saveView();
+      App.rerender();
+    });
+    on('[data-clear-sample]', () => App.clearSampleData());
   }
 
   /** Small inline-SVG equity curve for the hero card (works even before Chart.js loads). */
@@ -56,15 +115,16 @@
     `<div class="kpi"><div class="label">${label}</div><div class="value ${cls || ''}">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
 
   function render(el) {
-    const all = App.computed();
-    if (!all.length) {
+    if (!App.scoped().length) {
       el.innerHTML = emptyState();
-      App.$('[data-sample]', el).addEventListener('click', () => App.generateSamples());
+      wireEmpty(el);
       return;
     }
     const st = App.state.settings;
+    const size = App.scopeSize();
     const trades = App.filtered();
-    el.innerHTML = '<div id="dash-filters"></div><div id="dash-body"></div>';
+    el.innerHTML = sampleNote() + '<div id="dash-filters"></div><div id="dash-body"></div>';
+    wireEmpty(el);
     App.filterBar(App.$('#dash-filters', el), () => App.rerender(), fmt.int(trades.length) + ' trades');
     const body = App.$('#dash-body', el);
     if (!trades.length) {
@@ -72,7 +132,7 @@
       return;
     }
 
-    const s = S.summarize(trades, { startBalance: st.accountSize });
+    const s = S.summarize(trades, { startBalance: size });
     const be = S.beAnalysis(trades, { target: st.mfeTarget });
     const k = s.streaks;
     const needOk = s.winRateWL != null && s.breakevenWinRate != null && s.winRateWL >= s.breakevenWinRate;
@@ -105,7 +165,7 @@
           ${kpi('Payoff ratio', fmt.ratio(s.payoffRatio), '', 'avg win ÷ avg loss')}
           ${kpi('Win % needed', fmt.pct(s.breakevenWinRate), needOk ? 'pos' : 'neg', `yours ${fmt.pct(s.winRateWL)} of W+L`)}
           ${kpi('Needed w/ BE', fmt.pct(s.breakevenWinRateAll), s.winPct >= s.breakevenWinRateAll ? 'pos' : 'neg', `win % of all trades · yours ${fmt.pct(s.winPct)}`)}
-          ${kpi('Max drawdown', fmt.usd(-s.maxDD), s.maxDD > 0 ? 'neg' : '', `${fmt.pct(s.maxDDPct)} of ${fmt.usdCompact(st.accountSize)}`)}
+          ${kpi('Max drawdown', fmt.usd(-s.maxDD), s.maxDD > 0 ? 'neg' : '', `${fmt.pct(s.maxDDPct)} of ${fmt.usdCompact(size)}`)}
           ${kpi('Largest win', fmt.usd(s.largestWin, { sign: true }), 'pos')}
           ${kpi('Largest loss', fmt.usd(s.largestLoss), 'neg')}
         </div>
@@ -196,5 +256,5 @@
       </section>`;
   }
 
-  App.views.dashboard = { title: 'Dashboard', render };
+  App.views.dashboard = { title: 'Dashboard', scoped: true, render };
 })();

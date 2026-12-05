@@ -1,16 +1,28 @@
-/* core.js — app state, localStorage, formatting and shared UI helpers. */
+/* core.js — app state, localStorage (+ schema migration), accounts, formatting and shared UI helpers. */
 (function () {
   'use strict';
   const S = window.TradeStats;
+  const A = window.TradeAccounts;
   const App = (window.App = window.App || {});
   App.views = {};
 
+  /*
+   * Storage layout, schema 2 ('ta.schema' = "2"):
+   *   ta.accounts.v2  [account]           ta.trades.v2  [trade + accountId]
+   *   ta.settings.v1  ta.filters.v1       ta.prop.v1    ta.view.v1 (selected account)
+   * Schema 1 kept trades in 'ta.trades.v1'. That key is left untouched after the
+   * migration, as a copy of the data from before accounts existed.
+   */
   const KEYS = {
-    trades: 'ta.trades.v1',
+    schema: 'ta.schema',
+    accounts: 'ta.accounts.v2',
+    trades: 'ta.trades.v2',
     settings: 'ta.settings.v1',
     filters: 'ta.filters.v1',
     prop: 'ta.prop.v1',
+    view: 'ta.view.v1',
   };
+  const LEGACY_TRADES = 'ta.trades.v1';
 
   const DEFAULT_SETTINGS = {
     instruments: JSON.parse(JSON.stringify(S.DEFAULT_INSTRUMENTS)),
@@ -26,6 +38,8 @@
   };
 
   const DEFAULT_FILTERS = { range: 'all', from: '', to: '', instrument: 'all', setup: 'all', side: 'all' };
+  /** account: 'all' or an account id. lastAccount: where the last trade was added. */
+  const DEFAULT_VIEW = { account: A.ALL, includeSample: false, lastAccount: null };
 
   function load(key, fallback) {
     try {
@@ -40,7 +54,7 @@
       localStorage.setItem(key, JSON.stringify(value));
       return true;
     } catch (e) {
-      App.toast('Storage is full — export a backup and delete old data');
+      if (App.toast) App.toast('Storage is full — export a backup and delete old data');
       return false;
     }
   }
@@ -54,26 +68,74 @@
     return out;
   }
 
+  /**
+   * Load accounts + trades, upgrading older data first (see TradeAccounts.migrate).
+   * Schema 1 → 2: every trade goes into "Main", sample-generator trades into "Sample".
+   */
+  function loadData(settings) {
+    let schema = 0;
+    try {
+      schema = Number(localStorage.getItem(KEYS.schema)) || 0;
+    } catch (e) {
+      /* storage blocked: start empty */
+    }
+    if (schema >= A.SCHEMA_VERSION) {
+      const m = A.migrate({ schemaVersion: schema, accounts: load(KEYS.accounts, null), trades: load(KEYS.trades, []), settings }, { uid: App.uid });
+      if (m.report.main || m.report.sample) save(KEYS.trades, m.trades) && save(KEYS.accounts, m.accounts);
+      return { accounts: m.accounts, trades: m.trades, migrated: null };
+    }
+    const legacy = load(LEGACY_TRADES, []);
+    const m = A.migrate({ schemaVersion: 1, trades: Array.isArray(legacy) ? legacy : [], settings }, { uid: App.uid });
+    if (save(KEYS.trades, m.trades) && save(KEYS.accounts, m.accounts)) {
+      try {
+        localStorage.setItem(KEYS.schema, String(A.SCHEMA_VERSION));
+      } catch (e) {
+        /* tried again on the next start */
+      }
+    }
+    return { accounts: m.accounts, trades: m.trades, migrated: m.trades.length ? m.report : null };
+  }
+
+  App.uid = function () {
+    return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+  };
+
+  const bootSettings = mergeSettings(load(KEYS.settings, null));
+  const boot = loadData(bootSettings);
   App.state = {
-    trades: load(KEYS.trades, []),
-    settings: mergeSettings(load(KEYS.settings, null)),
+    accounts: boot.accounts,
+    trades: boot.trades,
+    settings: bootSettings,
     filters: Object.assign({}, DEFAULT_FILTERS, load(KEYS.filters, {})),
     prop: load(KEYS.prop, null),
+    view: Object.assign({}, DEFAULT_VIEW, load(KEYS.view, {})),
   };
+  /** Report of the one-time upgrade to accounts, shown once after the first render. */
+  App.migrated = boot.migrated;
   App.DEFAULT_FILTERS = DEFAULT_FILTERS;
   App.mergeSettings = mergeSettings;
 
   let computedCache = null;
+  let totalsCache = null;
   App.computed = function () {
     if (!computedCache) computedCache = S.computeTrades(App.state.trades, App.state.settings);
     return computedCache;
   };
   App.invalidate = function () {
     computedCache = null;
+    totalsCache = null;
   };
   App.saveTrades = function () {
     App.invalidate();
     return save(KEYS.trades, App.state.trades);
+  };
+  App.saveAccounts = function () {
+    App.invalidate();
+    fixView();
+    return save(KEYS.accounts, App.state.accounts);
+  };
+  App.saveView = function () {
+    save(KEYS.view, App.state.view);
   };
   App.saveSettings = function () {
     App.invalidate();
@@ -87,8 +149,100 @@
   };
   App.storageBytes = function () {
     let n = 0;
-    for (const k of Object.values(KEYS)) n += (localStorage.getItem(k) || '').length;
+    for (let i = 0; i < localStorage.length; i++) {
+      const k = localStorage.key(i);
+      if (k && k.indexOf('ta.') === 0) n += k.length + (localStorage.getItem(k) || '').length;
+    }
     return n * 2;
+  };
+
+  /* ---------------- Accounts ---------------- */
+
+  App.A = A;
+  App.account = (id) => App.state.accounts.find((a) => a.id === id) || null;
+  /** The selected account, or null for "All accounts". */
+  App.currentAccount = () => (App.state.view.account === A.ALL ? null : App.account(App.state.view.account));
+  /** Accounts you can add or import into (archived ones are hidden unless `keep` is one of them). */
+  App.activeAccounts = (keep) => App.state.accounts.filter((a) => !a.archived || a.id === keep);
+  App.isSampleId = (id) => A.isSampleAccount(App.account(id));
+
+  function fixView() {
+    const v = App.state.view;
+    if (v.account !== A.ALL && !App.account(v.account)) v.account = A.ALL;
+    if (v.lastAccount && !App.account(v.lastAccount)) v.lastAccount = null;
+  }
+  fixView();
+
+  App.setAccount = function (id) {
+    App.state.view.account = id && App.account(id) ? id : A.ALL;
+    App.saveView();
+    // A new trade follows the switcher again.
+    if (App.addDraft) App.addDraft.accountPicked = false;
+  };
+
+  /** Trades (computed) in the selected account, or in "All accounts" (samples only when included). */
+  App.scoped = function () {
+    return A.scopeTrades(App.computed(), App.state.accounts, App.state.view);
+  };
+  /** { [accountId]: { n, net } } for every account. */
+  App.totals = function () {
+    if (!totalsCache) totalsCache = A.accountTotals(App.computed());
+    return totalsCache;
+  };
+  App.sampleTradeCount = function () {
+    const t = App.totals();
+    return App.state.accounts.filter(A.isSampleAccount).reduce((n, a) => n + ((t[a.id] && t[a.id].n) || 0), 0);
+  };
+  /** Name for the current selection. */
+  App.scopeName = function () {
+    const a = App.currentAccount();
+    if (a) return a.name;
+    return App.state.view.includeSample ? 'All incl. sample' : 'All accounts';
+  };
+  /** Account size for drawdown %: the selected account's size, else the Settings value. */
+  App.scopeSize = function () {
+    const a = App.currentAccount();
+    return (a && a.size) || App.state.settings.accountSize;
+  };
+  /**
+   * Where a new trade goes: the selected account; with "All" selected, the account
+   * you last added to; else the first active real account. opts.real skips sample
+   * accounts (CSV imports are real fills).
+   */
+  App.defaultAddAccount = function (opts) {
+    const ok = (a) => a && !a.archived;
+    const cur = App.currentAccount();
+    if (ok(cur) && !(opts && opts.real && A.isSampleAccount(cur))) return cur.id;
+    const last = App.account(App.state.view.lastAccount);
+    if (ok(last) && !A.isSampleAccount(last)) return last.id;
+    const real = App.state.accounts.find((a) => ok(a) && !A.isSampleAccount(a));
+    return (real || App.state.accounts.find(ok) || App.state.accounts[0]).id;
+  };
+
+  /** Create an account (fields as in TradeAccounts.makeAccount) and save. Returns it. */
+  App.createAccount = function (fields) {
+    const st = App.state;
+    const acc = A.makeAccount(
+      Object.assign({ size: st.settings.accountSize }, fields, {
+        id: 'acc-' + App.uid(),
+        name: A.uniqueName(st.accounts, String(fields.name || 'Account').trim() || 'Account'),
+      }),
+      st.accounts.length
+    );
+    st.accounts.push(acc);
+    App.saveAccounts();
+    return acc;
+  };
+
+  /** Colour dot HTML for an account (or the mixed dot for "All"). */
+  App.accountDot = function (acc, extra) {
+    if (acc) return `<span class="acct-dot${extra ? ' ' + extra : ''}" style="background:${acc.color}" aria-hidden="true"></span>`;
+    const colors = A.scopeAccounts(App.state.accounts, { account: A.ALL, includeSample: App.state.view.includeSample })
+      .filter((a) => !a.archived)
+      .map((a) => a.color)
+      .slice(0, 4);
+    const bg = colors.length > 1 ? `conic-gradient(${colors.map((c, i) => `${c} ${(i / colors.length) * 100}% ${((i + 1) / colors.length) * 100}%`).join(', ')})` : colors[0] || '#ffffff';
+    return `<span class="acct-dot all${extra ? ' ' + extra : ''}" style="background:${bg}" aria-hidden="true"></span>`;
   };
 
   /**
@@ -101,10 +255,6 @@
     if (!s) return null;
     if (s.indexOf('.') === -1 && /^-?\d+,\d+$/.test(s) && !/,\d{3}$/.test(s)) s = s.replace(',', '.');
     return S.toNum(s);
-  };
-
-  App.uid = function () {
-    return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
   };
 
   /* ---------------- Filters ---------------- */
@@ -153,8 +303,9 @@
     return out;
   };
 
+  /** Trades in the selected account that pass the filter bar. */
   App.filtered = function () {
-    return S.filterTrades(App.computed(), App.resolveFilters());
+    return S.filterTrades(App.scoped(), App.resolveFilters());
   };
 
   App.allSetups = function () {
@@ -488,40 +639,40 @@
     setTimeout(() => URL.revokeObjectURL(url), 4000);
   };
 
-  App.exportJSON = function () {
-    const data = {
-      app: 'futures-trade-analytics',
-      version: 1,
-      exportedAt: new Date().toISOString(),
-      settings: App.state.settings,
-      prop: App.state.prop,
-      trades: App.state.trades,
-    };
+  /** Download a JSON backup of everything, or of one account (accountId). */
+  App.exportJSON = function (accountId) {
+    const st = App.state;
+    const data = A.exportPayload({ accounts: st.accounts, trades: st.trades, settings: st.settings, prop: st.prop }, { accountId });
     const stamp = isoDate(new Date());
-    return App.download('trades-backup-' + stamp + '.json', JSON.stringify(data, null, 1), 'application/json');
+    const acc = accountId ? App.account(accountId) : null;
+    const slug = acc ? '-' + (acc.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'account') : '';
+    return App.download('trades-backup' + slug + '-' + stamp + '.json', JSON.stringify(data, null, 1), 'application/json');
   };
 
-  /** mode: 'merge' | 'replace'. Returns number of trades after import. */
-  App.importJSON = function (data, mode) {
-    if (!data || !Array.isArray(data.trades)) throw new Error('Not a backup file (no "trades" list).');
-    const clean = data.trades.filter((t) => t && t.datetime && t.entry != null && t.exit != null).map((t) => Object.assign({ id: App.uid() }, t));
-    if (mode === 'replace') {
-      App.state.trades = clean;
-      if (data.settings) App.state.settings = mergeSettings(data.settings);
-      if (data.prop) App.state.prop = data.prop;
-    } else {
-      const byId = new Map(App.state.trades.map((t) => [t.id, t]));
-      for (const t of clean) byId.set(t.id, t);
-      App.state.trades = Array.from(byId.values());
-      if (data.settings) {
-        const st = App.state.settings;
-        for (const s of data.settings.setups || []) if (!st.setups.includes(s)) st.setups.push(s);
-        for (const [k, v] of Object.entries(data.settings.instruments || {})) if (!st.instruments[k]) st.instruments[k] = v;
-      }
+  /** Parse a backup file (any version). Throws if it is not one. */
+  App.readBackup = (data) => A.readBackup(data, { uid: App.uid });
+
+  /**
+   * Apply a backup read with App.readBackup. mode: 'merge' | 'replace'.
+   * A one-account file with 'replace' swaps only that account's trades.
+   */
+  App.importBackup = function (backup, mode) {
+    const st = App.state;
+    const r = A.mergeBackup({ accounts: st.accounts, trades: st.trades }, backup, mode);
+    st.accounts = r.accounts;
+    st.trades = r.trades;
+    if (mode === 'replace' && backup.kind !== 'account') {
+      if (backup.settings) st.settings = mergeSettings(backup.settings);
+      if (backup.prop) st.prop = backup.prop;
+    } else if (backup.settings) {
+      for (const s of backup.settings.setups || []) if (!st.settings.setups.includes(s)) st.settings.setups.push(s);
+      for (const [k, v] of Object.entries(backup.settings.instruments || {})) if (!st.settings.instruments[k]) st.settings.instruments[k] = v;
     }
+    App.saveAccounts();
     App.saveTrades();
     App.saveSettings();
     App.saveProp();
-    return App.state.trades.length;
+    App.saveView();
+    return r;
   };
 })();

@@ -70,7 +70,7 @@
 
   const ddLabel = { eod: 'EOD trailing', intraday: 'Intraday trailing', static: 'Static' };
   const rulesSummary = (p, info) =>
-    `${fmt.usdCompact(p.startBalance)} · ${ddLabel[p.ddType]} ${fmt.usdCompact(p.maxDrawdown)} DD · ${p.contracts} ${
+    `${esc(App.scopeName())} · ${fmt.usdCompact(p.startBalance)} · ${ddLabel[p.ddType]} ${fmt.usdCompact(p.maxDrawdown)} DD · ${p.contracts} ${
       p.instrument === 'asTraded' ? 'contracts (as traded)' : esc(p.instrument)
     } · ${p.tradesPerDay || info.autoTpd} trades/day`;
 
@@ -99,16 +99,33 @@
   function renderEval(body, p) {
     const info = tradesInfo();
     const instruments = Object.keys(App.state.settings.instruments);
-    if (!App.computed().length) {
-      body.innerHTML = `<section class="card empty">${App.emptyIcon('target')}<h2>No trades to simulate</h2><p>The simulator replays your own trades in random order. Add or import some first, or generate samples.</p>
+    if (!App.scoped().length) {
+      const acc = App.currentAccount();
+      const anyTrades = App.computed().length > 0;
+      body.innerHTML = `<section class="card empty">${App.emptyIcon('target')}<h2>${acc && anyTrades ? 'No trades in ' + esc(acc.name) : 'No trades to simulate'}</h2><p>The simulator replays the selected account's trades in random order. ${
+        anyTrades ? 'Pick another account with the button at the top, or add trades to this one.' : 'Add or import some first, or generate samples.'
+      }</p>
         <div class="stack"><button class="btn btn-primary btn-block" data-sample>Generate 1,000 sample trades</button><a class="btn btn-block" href="#/import">Import CSV</a></div></section>`;
       App.$('[data-sample]', body).addEventListener('click', () => App.generateSamples());
       return;
     }
+    const cur = App.currentAccount();
+    const rank = { evaluation: 0, funded: 1, personal: 2, sample: 3 };
+    const ruleAccounts = App.activeAccounts()
+      .filter((a) => a === cur || !App.A.isSampleAccount(a))
+      .sort((a, b) => (b === cur) - (a === cur) || rank[a.type] - rank[b.type]);
     body.innerHTML = `
       <div id="pf"></div>
       <section class="card stack">
         <h2>Account rules</h2>
+        ${
+          ruleAccounts.length
+            ? `<div><span class="field-label">Load from an account</span>
+          <div class="chips scroll" id="rule-chips" style="margin-top:0">${ruleAccounts
+            .map((a) => `<button type="button" class="chip${p.rulesFrom === a.id ? ' on' : ''}" data-acc="${esc(a.id)}">${App.accountDot(a)}${esc(a.name)}</button>`)
+            .join('')}</div></div>`
+            : ''
+        }
         <div class="seg small" id="seg-preset">${Object.keys(S.PROP_PRESETS).map((k) => `<button type="button" data-v="${k}">${k}</button>`).join('')}</div>
         <div class="grid2">
           ${field('Starting balance $', 'startBalance')}
@@ -162,19 +179,36 @@
       App.$('#dd-note', body).textContent = n + ' Set the daily loss limit or consistency rule to 0 to turn it off.';
       App.$('#lock-row', body).hidden = p.ddType === 'static';
     };
+    const unlinkRules = () => {
+      p.rulesFrom = null;
+      App.$$('#rule-chips .chip', body).forEach((b) => b.classList.remove('on'));
+    };
+    App.$$('#rule-chips [data-acc]', body).forEach((b) =>
+      b.addEventListener('click', () => {
+        const acc = App.account(b.dataset.acc);
+        if (!acc) return;
+        Object.assign(p, App.A.propRules(acc), { preset: 'custom', rulesFrom: acc.id });
+        App.saveProp();
+        renderEval(body, p);
+        App.toast('Loaded rules from ' + acc.name);
+      })
+    );
     App.bind(body, p, (k) => {
       if (['startBalance', 'maxDrawdown', 'profitTarget', 'dailyLossLimit'].includes(k)) {
         p.preset = 'custom';
         App.$$('#seg-preset button', body).forEach((b) => b.classList.remove('on'));
+        unlinkRules();
       }
       App.saveProp();
     });
     App.seg(body, '#seg-preset', p.preset, (v) => {
+      unlinkRules();
       Object.assign(p, S.PROP_PRESETS[v], { preset: v });
       App.saveProp();
       ['startBalance', 'maxDrawdown', 'profitTarget', 'dailyLossLimit'].forEach((k) => (App.$(`[data-k="${k}"]`, body).value = p[k]));
     });
     App.seg(body, '#seg-dd', p.ddType, (v) => {
+      if (v !== p.ddType) unlinkRules();
       p.ddType = v;
       App.saveProp();
       ddNote();
@@ -281,7 +315,7 @@
 
   function renderMulti(body, p) {
     const info = tradesInfo();
-    if (!App.computed().length) return renderEval(body, p);
+    if (!App.scoped().length) return renderEval(body, p);
     body.innerHTML = `
       <section class="card stack">
         <h2>Copy-trade N accounts</h2>
@@ -372,7 +406,7 @@
     const instruments = Object.keys(App.state.settings.instruments);
     body.innerHTML = `
       <section class="card stack">
-        <div class="card-head"><h2>What-if projection</h2>${App.computed().length ? '<button class="btn btn-sm" id="use-mine" type="button">Use my stats</button>' : ''}</div>
+        <div class="card-head"><h2>What-if projection</h2>${App.scoped().length ? '<button class="btn btn-sm" id="use-mine" type="button">Use my stats</button>' : ''}</div>
         <div class="grid2">
           ${field('Number of trades', 'whatif.trades', 'int')}
           ${field('Contracts', 'whatif.contracts', 'int')}
@@ -480,5 +514,5 @@
     App.chartDefs.fan(App.$('#c-fan', host), res.fan);
   }
 
-  App.views.prop = { title: 'Prop Sim', render };
+  App.views.prop = { title: 'Prop Sim', scoped: true, render };
 })();

@@ -4,7 +4,7 @@
   "private": true,
   "description": "Mobile-first trading analytics PWA for MNQ/NQ futures. No build step; this file only exists to run the tests.",
   "scripts": {
-    "test": "node --test tests/stats.test.js",
+    "test": "node --test tests/stats.test.js tests/accounts.test.js",
     "start": "python3 -m http.server 8000 --directory app"
   }
 }

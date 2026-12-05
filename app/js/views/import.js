@@ -7,18 +7,29 @@
   const fmt = App.fmt;
   const esc = App.esc;
 
-  // Parsed file survives re-renders while you tweak the mapping.
+  // Parsed file and target account survive re-renders while you tweak the mapping.
   let file = null; // { name, headers, records }
+  let target = null; // account id to import into
+  const NEW_ACCOUNT = '__new__';
 
   function render(el) {
     const st = App.state.settings;
     const format = CSV.FORMATS[st.csvFormat] ? st.csvFormat : 'tradovate';
     const F = CSV.FORMATS[format];
     App.setTitle('Import CSV');
+    if (!target || !App.account(target) || App.account(target).archived) target = App.defaultAddAccount({ real: true });
+    const accOptions = App.activeAccounts()
+      .map((a) => [a.id, a.name + ' · ' + App.A.TYPE_LABELS[a.type]])
+      .concat([[NEW_ACCOUNT, '+ New account…']]);
 
     el.innerHTML = `
       <section class="card stack">
-        <h2>1 · Format</h2>
+        <h2>1 · Account</h2>
+        <label class="field"><span>Import into <span id="imp-dot"></span></span><select id="imp-acc">${App.options(accOptions, target)}</select></label>
+        <p class="section-note" style="margin:0" id="imp-acc-note"></p>
+      </section>
+      <section class="card stack">
+        <h2>2 · Format</h2>
         <div class="seg small" id="seg-fmt"><button data-v="tradovate">Tradovate</button><button data-v="ninjatrader">NinjaTrader</button><button data-v="generic">Generic</button></div>
         <p class="section-note" style="margin:0">${esc(F.hint)}</p>
         <label class="btn btn-primary btn-block" for="csv-file">${file ? 'Choose a different file' : 'Choose CSV file'}</label>
@@ -30,6 +41,26 @@
           ? ''
           : `<section class="card empty">${App.emptyIcon('upload')}<h2>Choose a CSV to start</h2><p>Export closed trades from your broker. You'll check the column mapping and preview every trade before anything is saved.</p></section>`
       }</div>`;
+
+    const accSel = App.$('#imp-acc', el);
+    const paintAcc = () => {
+      const a = App.account(target);
+      App.$('#imp-dot', el).innerHTML = App.accountDot(a);
+      const n = (App.totals()[a.id] || { n: 0 }).n;
+      App.$('#imp-acc-note', el).textContent =
+        `${a.name} has ${fmt.int(n)} trade${n === 1 ? '' : 's'}. Trades already in it are skipped as duplicates.` +
+        (App.A.isSampleAccount(a) ? ' It is a sample account, so these trades stay out of “All accounts”.' : '');
+    };
+    accSel.addEventListener('change', async () => {
+      if (accSel.value === NEW_ACCOUNT) {
+        accSel.value = target;
+        const acc = await App.newAccountDialog();
+        if (!acc) return;
+        target = acc.id;
+      } else target = accSel.value;
+      App.rerender();
+    });
+    paintAcc();
 
     App.seg(el, '#seg-fmt', format, (v) => {
       st.csvFormat = v;
@@ -80,7 +111,7 @@
 
     host.innerHTML = `
       <section class="card">
-        <h2>2 · Map columns</h2>
+        <h2>3 · Map columns</h2>
         <div id="map-rows">
           ${F.fields
             .map(
@@ -95,7 +126,7 @@
       </section>
 
       <section class="card stack">
-        <h2>3 · Defaults for missing values</h2>
+        <h2>4 · Defaults for missing values</h2>
         <div class="grid2">
           <label class="field"><span>Instrument</span><select data-d="instrument">${App.options(instruments, defaults.instrument)}</select></label>
           <label class="field"><span>Contracts</span><input data-d="contracts" inputmode="numeric" value="${esc(defaults.contracts)}"></label>
@@ -108,9 +139,11 @@
       <section class="card" id="preview"></section>
       <div class="savebar"><button class="btn btn-primary btn-block" id="do-import" disabled>Import</button></div>`;
 
+    const acc = App.account(target);
     let rows = [];
     function preview() {
-      const existing = new Set(App.state.trades.map(CSV.tradeKey));
+      // Duplicates are checked within the target account only: copy-traded accounts can hold identical fills.
+      const existing = new Set(App.state.trades.filter((t) => t.accountId === acc.id).map(CSV.tradeKey));
       const seen = new Set();
       const ok = [];
       const errors = [];
@@ -128,7 +161,7 @@
       const computed = S.computeTrades(ok.slice(0, 8), st);
       const prev = App.$('#preview', host);
       prev.innerHTML = `
-        <h2>4 · Preview</h2>
+        <h2>5 · Preview</h2>
         ${missing.length ? `<div class="callout warn">Map the required columns: ${missing.map(esc).join(', ')}</div>` : ''}
         <p class="section-note"><b class="${ok.length ? 'pos' : ''}">${fmt.int(ok.length)} trades ready</b>${dupes ? ` · ${fmt.int(dupes)} duplicates skipped` : ''}${errors.length ? ` · ${fmt.int(errors.length)} rows skipped` : ''}</p>
         ${
@@ -145,7 +178,7 @@
         ${errors.length ? `<ul class="err-list">${errors.slice(0, 5).map((e) => `<li>${esc(e)}</li>`).join('')}${errors.length > 5 ? `<li>…and ${errors.length - 5} more</li>` : ''}</ul>` : ''}`;
       const btn = App.$('#do-import', host);
       btn.disabled = !ok.length;
-      btn.textContent = ok.length ? `Import ${fmt.int(ok.length)} trades` : 'Nothing to import';
+      btn.textContent = ok.length ? `Import ${fmt.int(ok.length)} trades into ${acc.name}` : 'Nothing to import';
     }
 
     App.$$('[data-map]', host).forEach((sel) =>
@@ -166,7 +199,7 @@
     );
     App.$('#do-import', host).addEventListener('click', () => {
       if (!rows.length) return;
-      const imported = rows.map((t) => Object.assign({ id: App.uid() }, t));
+      const imported = rows.map((t) => Object.assign({ id: App.uid() }, t, { accountId: acc.id }));
       App.state.trades = App.state.trades.concat(imported);
       for (const t of imported) if (t.setup && !st.setups.includes(t.setup)) st.setups.push(t.setup);
       st.csvMappings[format] = Object.assign({}, mapping);
@@ -174,7 +207,9 @@
       App.saveSettings();
       if (!App.saveTrades()) return;
       file = null;
-      App.toast(`Imported ${fmt.int(imported.length)} trades`);
+      App.state.view.lastAccount = acc.id;
+      App.setAccount(acc.id);
+      App.toast(`Imported ${fmt.int(imported.length)} trades into ${acc.name}`);
       location.hash = '#/trades';
     });
     preview();
