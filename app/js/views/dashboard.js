@@ -9,14 +9,47 @@
   function emptyState() {
     return `
       <section class="card empty">
+        ${App.emptyIcon('chart')}
         <h2>No trades yet</h2>
-        <p>Log your first trade, import a CSV from your broker, or load 1,000 sample trades to explore.</p>
+        <p>Log your first trade, import your broker's CSV, or load 1,000 sample trades to explore every stat.</p>
         <div class="stack">
           <a class="btn btn-primary btn-block" href="#/add">Add a trade</a>
           <a class="btn btn-block" href="#/import">Import CSV</a>
           <button class="btn btn-block" data-sample>Generate 1,000 sample trades</button>
         </div>
       </section>`;
+  }
+
+  /** Small inline-SVG equity curve for the hero card (works even before Chart.js loads). */
+  function sparkline(trades) {
+    if (trades.length < 2) return '';
+    const W = 320, H = 64;
+    const pts = [0];
+    let eq = 0;
+    for (const t of trades) {
+      eq += t.netUsd;
+      pts.push(eq);
+    }
+    const step = Math.max(1, Math.ceil(pts.length / 160));
+    const ys = [];
+    for (let i = 0; i < pts.length; i += step) ys.push(pts[i]);
+    if ((pts.length - 1) % step) ys.push(pts[pts.length - 1]);
+    let min = 0, max = 0;
+    for (const v of ys) {
+      if (v < min) min = v;
+      if (v > max) max = v;
+    }
+    const span = max - min || 1;
+    const x = (i) => ((i / (ys.length - 1)) * W).toFixed(1);
+    const y = (v) => (6 + (H - 12) * (1 - (v - min) / span)).toFixed(1);
+    const d = ys.map((v, i) => (i ? 'L' : 'M') + x(i) + ' ' + y(v)).join('');
+    const color = eq >= 0 ? App.colors.win : App.colors.loss;
+    const zero = min < 0 && max > 0 ? `<line x1="0" x2="${W}" y1="${y(0)}" y2="${y(0)}" stroke="#262626" stroke-dasharray="3 3" vector-effect="non-scaling-stroke"/>` : '';
+    return `<svg class="spark" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" aria-label="Equity sparkline from $0 to ${fmt.usd(eq, { sign: true })}">
+      <defs><linearGradient id="spark-fill" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${color}" stop-opacity="0.28"/><stop offset="1" stop-color="${color}" stop-opacity="0"/></linearGradient></defs>
+      <path d="${d}L${W} ${H}L0 ${H}Z" fill="url(#spark-fill)"/>${zero}
+      <path d="${d}" fill="none" stroke="${color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" vector-effect="non-scaling-stroke"/>
+    </svg>`;
   }
 
   const kpi = (label, value, cls, sub) =>
@@ -35,7 +68,7 @@
     App.filterBar(App.$('#dash-filters', el), () => App.rerender(), fmt.int(trades.length) + ' trades');
     const body = App.$('#dash-body', el);
     if (!trades.length) {
-      body.innerHTML = '<section class="card empty"><h2>No trades match</h2><p>Change or reset the filters above.</p></section>';
+      body.innerHTML = `<section class="card empty">${App.emptyIcon('filter')}<h2>No trades match</h2><p>Nothing in this date range or filter combination. Widen the range or tap Reset filters.</p></section>`;
       return;
     }
 
@@ -45,10 +78,11 @@
     const needOk = s.winRateWL != null && s.breakevenWinRate != null && s.winRateWL >= s.breakevenWinRate;
 
     body.innerHTML = `
-      <section class="card hero">
+      <section class="card hero${trades.length < 2 ? ' no-spark' : ''}">
         <div class="label">Net P&amp;L</div>
         <div class="hero-value ${App.cls(s.netPnl)}">${fmt.usd(s.netPnl, { sign: true, d: Math.abs(s.netPnl) < 1000 ? 2 : 0 })}</div>
         <div class="hero-sub">${fmt.int(s.n)} trades · Gross ${fmt.usd(s.grossPnl, { sign: true })} · Fees ${fmt.usd(-s.totalFees)}</div>
+        ${sparkline(trades)}
       </section>
 
       <section class="card">
@@ -66,11 +100,11 @@
       <section class="card">
         <h2>Edge</h2>
         <div class="kpis">
-          ${kpi('Expectancy / trade', fmt.usd(s.expectancyUsd, { sign: true }), App.cls(s.expectancyUsd), `${fmt.r(s.expectancyR)} · ${fmt.pts(s.expectancyPts, 1)} pts`)}
+          ${kpi('Expectancy', fmt.usd(s.expectancyUsd, { sign: true }), App.cls(s.expectancyUsd), `per trade · ${fmt.r(s.expectancyR)} · ${fmt.pts(s.expectancyPts, 1)} pts`)}
           ${kpi('Profit factor', fmt.ratio(s.profitFactor), s.profitFactor >= 1 ? 'pos' : 'neg', `${fmt.usdCompact(s.grossProfit)} / ${fmt.usdCompact(s.grossLoss)}`)}
           ${kpi('Payoff ratio', fmt.ratio(s.payoffRatio), '', 'avg win ÷ avg loss')}
           ${kpi('Win % needed', fmt.pct(s.breakevenWinRate), needOk ? 'pos' : 'neg', `yours ${fmt.pct(s.winRateWL)} of W+L`)}
-          ${kpi('Win % needed (all trades)', fmt.pct(s.breakevenWinRateAll), s.winPct >= s.breakevenWinRateAll ? 'pos' : 'neg', `yours ${fmt.pct(s.winPct)}, with your BE rate`)}
+          ${kpi('Needed w/ BE', fmt.pct(s.breakevenWinRateAll), s.winPct >= s.breakevenWinRateAll ? 'pos' : 'neg', `win % of all trades · yours ${fmt.pct(s.winPct)}`)}
           ${kpi('Max drawdown', fmt.usd(-s.maxDD), s.maxDD > 0 ? 'neg' : '', `${fmt.pct(s.maxDDPct)} of ${fmt.usdCompact(st.accountSize)}`)}
           ${kpi('Largest win', fmt.usd(s.largestWin, { sign: true }), 'pos')}
           ${kpi('Largest loss', fmt.usd(s.largestLoss), 'neg')}
@@ -90,14 +124,14 @@
       </section>
 
       <section class="card">
-        <h2>Streaks</h2>
+        <h2>Longest streaks</h2>
         <div class="kpis">
-          ${kpi('Longest win streak', fmt.int(k.win), 'pos', 'BE breaks the streak')}
-          ${kpi('Longest loss streak', fmt.int(k.loss), 'neg', 'BE breaks the streak')}
-          ${kpi('Longest BE streak', fmt.int(k.be), 'flat')}
-          ${kpi('Non-win streak', fmt.int(k.nonWin), 'neg', 'losses + BE in a row')}
-          ${kpi('Non-loss streak', fmt.int(k.nonLoss), 'pos', 'wins + BE in a row')}
-          ${kpi('Current', k.current ? k.current.count + ' ' + k.current.type : '—', k.current ? { WIN: 'pos', LOSS: 'neg', BE: 'flat' }[k.current.type] : '')}
+          ${kpi('Wins', fmt.int(k.win), 'pos', 'BE breaks the streak')}
+          ${kpi('Losses', fmt.int(k.loss), 'neg', 'BE breaks the streak')}
+          ${kpi('Breakevens', fmt.int(k.be), 'flat', 'BE trades in a row')}
+          ${kpi('Non-wins', fmt.int(k.nonWin), 'neg', 'losses + BE in a row')}
+          ${kpi('Non-losses', fmt.int(k.nonLoss), 'pos', 'wins + BE in a row')}
+          ${kpi('Current streak', k.current ? k.current.count + ' ' + k.current.type : '—', k.current ? { WIN: 'pos', LOSS: 'neg', BE: 'flat' }[k.current.type] : '')}
         </div>
       </section>
 

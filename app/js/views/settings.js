@@ -48,6 +48,7 @@
       <section class="card list-edit" id="setups">
         <h2>Setup tags</h2>
         <div id="setup-rows">
+          ${st.setups.length ? '' : '<p class="section-note" style="margin-top:0">No tags yet. Add the setups you trade (e.g. ORB, Pullback) so you can filter by them.</p>'}
           ${st.setups
             .map(
               (s, i) => `<div class="li" data-i="${i}"><input value="${esc(s)}" aria-label="Setup name"><button class="icon-btn" data-del aria-label="Remove ${esc(s)}">${App.icons.trash}</button></div>`

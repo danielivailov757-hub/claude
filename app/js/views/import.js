@@ -25,7 +25,11 @@
         <input type="file" id="csv-file" accept=".csv,.txt,text/csv,text/plain" hidden>
         ${file ? `<small>${esc(file.name)} · ${fmt.int(file.records.length)} rows · ${file.headers.length} columns</small>` : ''}
       </section>
-      <div id="map-area"></div>`;
+      <div id="map-area">${
+        file
+          ? ''
+          : `<section class="card empty">${App.emptyIcon('upload')}<h2>Choose a CSV to start</h2><p>Export closed trades from your broker. You'll check the column mapping and preview every trade before anything is saved.</p></section>`
+      }</div>`;
 
     App.seg(el, '#seg-fmt', format, (v) => {
       st.csvFormat = v;

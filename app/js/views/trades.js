@@ -20,7 +20,7 @@
 
   function render(el) {
     if (!App.computed().length) {
-      el.innerHTML = `<section class="card empty"><h2>No trades yet</h2><p>Tap the + button to log one, or import a CSV.</p>
+      el.innerHTML = `<section class="card empty">${App.emptyIcon('list')}<h2>No trades yet</h2><p>Tap the + button to log a trade, or import a CSV from Tradovate or NinjaTrader.</p>
         <div class="stack"><a class="btn btn-primary btn-block" href="#/add">Add a trade</a><a class="btn btn-block" href="#/import">Import CSV</a></div></section>`;
       return;
     }
@@ -31,7 +31,7 @@
 
     el.innerHTML = `
       <div id="tr-filters"></div>
-      <div class="row" style="padding:0 4px 4px"><small>${fmt.int(trades.length)} trades · net <b class="${App.cls(net)}">${fmt.usd(net, { sign: true })}</b></small><span class="spacer"></span><a class="btn btn-sm btn-ghost" href="#/import">Import</a></div>
+      <div class="row list-meta"><small>${fmt.int(trades.length)} trades · net <b class="${App.cls(net)}">${fmt.usd(net, { sign: true })}</b></small><span class="spacer"></span><a class="btn btn-sm btn-ghost" href="#/import">Import</a></div>
       <ul class="trade-list" id="trade-list"></ul>
       <button class="btn btn-block" id="more" hidden>Show more</button>`;
     App.filterBar(App.$('#tr-filters', el), () => App.rerender(), fmt.int(trades.length) + ' trades');
@@ -58,7 +58,7 @@
     }
     more.addEventListener('click', renderMore);
     renderMore();
-    if (!trades.length) list.innerHTML = '<li class="card empty"><p>No trades match these filters.</p></li>';
+    if (!trades.length) list.innerHTML = `<li class="card empty">${App.emptyIcon('filter')}<h2>No trades match</h2><p>Widen the date range or tap Reset filters.</p></li>`;
   }
 
   App.views.trades = { title: 'Trades', render };

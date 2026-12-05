@@ -1,19 +1,20 @@
-/* charts.js — Chart.js wrappers. Palette validated for colour-vision deficiency on the dark surface. */
+/* charts.js — Chart.js wrappers, pure-black theme. Win/loss are never colour-only: values carry +/− signs and bars sit above/below a zero baseline. */
 (function () {
   'use strict';
   const App = window.App;
   const fmt = App.fmt;
 
   const C = {
-    win: '#2fb5a0',
-    loss: '#f06a5f',
-    be: '#8b98a5',
-    accent: '#338ced',
-    warn: '#fbb315',
-    grid: '#1f2833',
-    axis: '#3a4756',
-    text: '#8b98a5',
-    ink: '#e6edf3',
+    win: '#22C55E',
+    loss: '#EF4444',
+    be: '#6B7280',
+    accent: '#3B82F6',
+    warn: '#F59E0B',
+    grid: '#1A1A1A',
+    axis: '#262626',
+    text: '#8A8A8A',
+    ink: '#FFFFFF',
+    tile: '#111111',
   };
   App.colors = C;
   const alpha = (hex, a) => {
@@ -31,15 +32,15 @@
     const d = Chart.defaults;
     d.color = C.text;
     d.borderColor = C.grid;
-    d.font.family = 'system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
+    d.font.family = '"Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif';
     d.font.size = 11;
     d.animation = false;
     d.responsive = true;
     d.maintainAspectRatio = false;
     d.plugins.legend.display = false;
     const tt = d.plugins.tooltip;
-    tt.backgroundColor = '#0b0f14';
-    tt.borderColor = '#2a3644';
+    tt.backgroundColor = C.tile;
+    tt.borderColor = '#262626';
     tt.borderWidth = 1;
     tt.padding = 10;
     tt.titleColor = C.ink;
@@ -47,7 +48,9 @@
     tt.titleFont = { weight: '600', size: 12 };
     tt.bodyFont = { size: 12 };
     tt.boxPadding = 4;
-    tt.cornerRadius = 8;
+    tt.cornerRadius = 10;
+    tt.caretSize = 0;
+    tt.usePointStyle = true;
     d.elements.line.borderWidth = 2;
     d.elements.point.radius = 0;
     d.elements.point.hoverRadius = 4;
@@ -72,6 +75,10 @@
       setDefaults();
       const c = new Chart(canvas, config);
       live.push(c);
+      // Canvas text is drawn once; redraw when the web font arrives so labels use Inter.
+      if (document.fonts && document.fonts.status !== 'loaded') {
+        document.fonts.ready.then(() => live.includes(c) && c.update('none'));
+      }
       return c;
     },
   };
@@ -91,6 +98,12 @@
   const signColor = (v) => (v > 0 ? C.win : v < 0 ? C.loss : C.be);
 
   App.chartDefs = {
+    /** Green when the projection ends in profit, red when it ends in a loss. */
+    fanColor(fan) {
+      const last = fan[fan.length - 1];
+      return last && last.p50 < 0 ? C.loss : C.win;
+    },
+
     /** Cumulative net P&L by trade number. */
     equity(canvas, trades) {
       let eq = 0;
@@ -99,6 +112,7 @@
         return { x: i + 1, y: eq };
       });
       data.unshift({ x: 0, y: 0 });
+      const lineColor = eq >= 0 ? C.win : C.loss;
       return App.charts.make(canvas, {
         type: 'line',
         data: {
@@ -107,8 +121,8 @@
               label: 'Equity',
               data,
               parsing: false,
-              borderColor: C.accent,
-              fill: { target: 'origin', above: alpha(C.accent, 0.1), below: alpha(C.loss, 0.14) },
+              borderColor: lineColor,
+              fill: { target: 'origin', above: alpha(C.win, 0.1), below: alpha(C.loss, 0.12) },
               tension: 0,
             },
           ],
@@ -289,7 +303,7 @@
             {
               label: opts.label || 'Runs',
               data: hist.map((h) => h.pct * 100),
-              backgroundColor: hist.map((h) => (opts.colorFn ? opts.colorFn(h.value) : C.accent)),
+              backgroundColor: hist.map((h) => (opts.colorFn ? opts.colorFn(h.value) : C.be)),
               categoryPercentage: 0.9,
               barPercentage: 0.95,
               maxBarThickness: 40,
@@ -329,7 +343,7 @@
                 { x: xs[xs.length - 1], y: target * 100 },
               ],
               parsing: false,
-              borderColor: C.warn,
+              borderColor: alpha(C.ink, 0.55),
               borderDash: [6, 4],
               borderWidth: 1.5,
               pointRadius: 0,
@@ -358,14 +372,15 @@
     /** Projection fan: 5th–95th percentile band, median and expected line. */
     fan(canvas, fan) {
       const pt = (k) => [{ x: 0, y: 0 }].concat(fan.map((f) => ({ x: f.trade, y: f[k] })));
+      const tone = App.chartDefs.fanColor(fan);
       return App.charts.make(canvas, {
         type: 'line',
         data: {
           datasets: [
-            { label: '5th percentile', data: pt('p5'), parsing: false, borderColor: alpha(C.accent, 0.5), borderWidth: 1 },
-            { label: '95th percentile', data: pt('p95'), parsing: false, borderColor: alpha(C.accent, 0.5), borderWidth: 1, fill: { target: 0, above: alpha(C.accent, 0.14), below: alpha(C.accent, 0.14) } },
-            { label: 'Median', data: pt('p50'), parsing: false, borderColor: C.accent },
-            { label: 'Expected', data: pt('expected'), parsing: false, borderColor: C.ink, borderDash: [5, 4], borderWidth: 1.2 },
+            { label: '5th percentile', data: pt('p5'), parsing: false, borderColor: alpha(tone, 0.45), borderWidth: 1 },
+            { label: '95th percentile', data: pt('p95'), parsing: false, borderColor: alpha(tone, 0.45), borderWidth: 1, fill: { target: 0, above: alpha(tone, 0.12), below: alpha(tone, 0.12) } },
+            { label: 'Median', data: pt('p50'), parsing: false, borderColor: tone },
+            { label: 'Expected', data: pt('expected'), parsing: false, borderColor: alpha(C.ink, 0.7), borderDash: [5, 4], borderWidth: 1.2 },
           ],
         },
         options: {
