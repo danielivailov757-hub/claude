@@ -60,7 +60,7 @@ npm test          # node --test tests/stats.test.js (no dependencies to install)
 npm start         # serves app/ at http://localhost:8000
 ```
 
-When you run it locally, the service worker caches files under the version `__BUILD_ID__`. Hard-reload, or unregister the worker in DevTools, to see your edits. On deploy, the workflow replaces that string with the commit SHA.
+When you run it locally, the service worker caches files under the version `__BUILD_ID__`. Hard-reload, or unregister the worker in DevTools, to see your edits. On deploy, the workflow replaces that string with the commit SHA. For a visual redesign, also bump `CACHE_VERSION` at the top of `app/sw.js`: the new worker then deletes every older `ta-*` cache, including the cached Chart.js and fonts, so phones load the new look cleanly.
 
 ### How the numbers are defined
 

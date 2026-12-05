@@ -1,11 +1,14 @@
 /*
- * Service worker: offline app shell + cached Chart.js.
+ * Service worker: offline app shell + cached Chart.js and Inter font.
  * The GitHub Actions deploy replaces __BUILD_ID__ with the commit SHA, so every
  * deploy produces a new worker, which the app offers to load with a "Reload" banner.
+ * Bump CACHE_VERSION for design changes so every phone drops the old cached files.
  */
+const CACHE_VERSION = 'v2-black';
 const BUILD = '__BUILD_ID__';
-const SHELL = 'ta-shell-' + BUILD;
-const RUNTIME = 'ta-cdn-v1';
+const SHELL = 'ta-shell-' + CACHE_VERSION + '-' + BUILD;
+const RUNTIME = 'ta-runtime-' + CACHE_VERSION;
+const RUNTIME_HOSTS = ['cdn.jsdelivr.net', 'fonts.googleapis.com', 'fonts.gstatic.com'];
 const CHART_JS = 'https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js';
 
 const ASSETS = [
@@ -50,7 +53,8 @@ self.addEventListener('activate', (event) => {
   event.waitUntil(
     (async () => {
       const keys = await caches.keys();
-      await Promise.all(keys.filter((k) => k.startsWith('ta-shell-') && k !== SHELL).map((k) => caches.delete(k)));
+      // Drop every cache from older versions (old shell, old 'ta-cdn-v1', etc.)
+      await Promise.all(keys.filter((k) => k.startsWith('ta-') && k !== SHELL && k !== RUNTIME).map((k) => caches.delete(k)));
       await self.clients.claim();
     })()
   );
@@ -80,14 +84,14 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  if (url.hostname === 'cdn.jsdelivr.net') {
+  if (RUNTIME_HOSTS.includes(url.hostname)) {
     event.respondWith(
       (async () => {
         const cache = await caches.open(RUNTIME);
         const hit = await cache.match(req);
         if (hit) return hit;
         const res = await fetch(req);
-        if (res.ok) cache.put(req, res.clone());
+        if (res.ok || res.type === 'opaque') cache.put(req, res.clone());
         return res;
       })()
     );

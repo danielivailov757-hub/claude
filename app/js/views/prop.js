@@ -100,7 +100,7 @@
     const info = tradesInfo();
     const instruments = Object.keys(App.state.settings.instruments);
     if (!App.computed().length) {
-      body.innerHTML = `<section class="card empty"><h2>No trades to simulate</h2><p>The simulator resamples your own trades. Add some, import a CSV, or generate samples.</p>
+      body.innerHTML = `<section class="card empty">${App.emptyIcon('target')}<h2>No trades to simulate</h2><p>The simulator replays your own trades in random order. Add or import some first, or generate samples.</p>
         <div class="stack"><button class="btn btn-primary btn-block" data-sample>Generate 1,000 sample trades</button><a class="btn btn-block" href="#/import">Import CSV</a></div></section>`;
       App.$('[data-sample]', body).addEventListener('click', () => App.generateSamples());
       return;
@@ -234,7 +234,7 @@
           <div class="kpi"><div class="label">Median to pass</div><div class="value">${res.medianTradesToPass != null ? fmt.int(res.medianTradesToPass) + ' trades' : '—'}</div><div class="sub">${res.medianDaysToPass != null ? fmt.int(res.medianDaysToPass) + ' trading days' : ''}</div></div>
           <div class="kpi"><div class="label">Median to blow</div><div class="value">${res.medianTradesToBlow != null ? fmt.int(res.medianTradesToBlow) + ' trades' : '—'}</div><div class="sub">${res.medianDaysToBlow != null ? fmt.int(res.medianDaysToBlow) + ' trading days' : ''}</div></div>
         </div>
-        <h3 class="mt" style="font-size:14px">50 sample equity paths</h3>
+        <h3 class="subhead">50 sample equity paths</h3>
         <div class="chart-box tall mt"><canvas id="c-paths" role="img" aria-label="Fifty simulated account balance paths"></canvas></div>
         <div class="legend">
           <span><span class="ln" style="border-color:${C().win}"></span>passed</span>
@@ -243,7 +243,7 @@
           <span><span class="ln dash" style="border-color:${C().win}"></span>profit target</span>
           <span><span class="ln dash" style="border-color:${C().loss}"></span>max-loss line${res.params.ddType !== 'static' ? ' (faint = trailing, per path)' : ''}</span>
         </div>
-        <h3 class="mt" style="font-size:14px">Worst losing streak in each run</h3>
+        <h3 class="subhead">Worst losing streak in each run</h3>
         <div class="chart-box mt"><canvas id="c-streak" role="img" aria-label="Distribution of the worst losing streak per run"></canvas></div>
         <p class="section-note">Consecutive losses (a BE trade ends the streak): median ${fmt.num(ls.median, 0)}, 90th pct ${fmt.num(ls.p90, 0)}, 95th pct ${fmt.num(ls.p95, 0)}, worst ${ls.max}.
           Counting BE as a non-win: median ${fmt.num(res.nonWinStreak.median, 0)}, 95th pct ${fmt.num(res.nonWinStreak.p95, 0)}.</p>
@@ -272,7 +272,7 @@
         }
         <p class="section-note">${summary}</p>
         <div class="chart-box"><canvas id="c-size" role="img" aria-label="Pass and blow probability by contract count"></canvas></div>
-        <div class="legend"><span><span class="ln" style="border-color:${C().win}"></span>P(pass)</span><span><span class="ln" style="border-color:${C().loss}"></span>P(blow)</span><span><span class="ln dash" style="border-color:${C().warn}"></span>your limit</span></div>
+        <div class="legend"><span><span class="ln" style="border-color:${C().win}"></span>P(pass)</span><span><span class="ln" style="border-color:${C().loss}"></span>P(blow)</span><span><span class="ln dash" style="border-color:${App.alpha(C().ink, 0.55)}"></span>your limit</span></div>
       </div>`;
     if (res.rows.length) App.chartDefs.sizeCurve(App.$('#c-size', host), res.rows, res.targetBlow);
   }
@@ -338,12 +338,12 @@
         <div class="card-head"><h2>Results</h2><small>${fmt.int(res.runs)} runs · ${N} accounts</small></div>
         <p class="section-note" style="margin-top:-4px">${summary}</p>
         <div class="kpis">
-          <div class="kpi"><div class="label">Expected payouts</div><div class="value pos">${fmt.usd(res.meanPayouts)}</div><div class="sub">median ${fmt.usdCompact(res.medianPayouts)} · ${fmt.usdCompact(res.p10Payouts)}–${fmt.usdCompact(res.p90Payouts)}</div></div>
-          <div class="kpi"><div class="label">Expected net of costs</div><div class="value ${App.cls(res.meanNet)}">${fmt.usd(res.meanNet, { sign: true })}</div><div class="sub">costs ${fmt.usd(res.totalCost)}</div></div>
-          <div class="kpi"><div class="label">Payouts beat costs</div><div class="value">${fmt.pct(res.pProfitable)}</div><div class="sub">of runs</div></div>
+          <div class="kpi"><div class="label">Payouts (avg)</div><div class="value pos">${fmt.usd(res.meanPayouts)}</div><div class="sub">expected total · median ${fmt.usdCompact(res.medianPayouts)} · ${fmt.usdCompact(res.p10Payouts)}–${fmt.usdCompact(res.p90Payouts)}</div></div>
+          <div class="kpi"><div class="label">Net of costs</div><div class="value ${App.cls(res.meanNet)}">${fmt.usd(res.meanNet, { sign: true })}</div><div class="sub">expected · costs ${fmt.usd(res.totalCost)}</div></div>
+          <div class="kpi"><div class="label">Beat costs</div><div class="value">${fmt.pct(res.pProfitable)}</div><div class="sub">of runs, payouts &gt; costs</div></div>
           <div class="kpi"><div class="label">Accounts passed</div><div class="value">${fmt.num(res.avgPassed, 1)} / ${N}</div><div class="sub">average</div></div>
-          <div class="kpi"><div class="label">All accounts blow</div><div class="value neg">${fmt.pct(res.pAllBlow)}</div><div class="sub">within the horizon</div></div>
-          <div class="kpi"><div class="label">All blow, same streak</div><div class="value neg">${fmt.pct(res.pAllBlowSameStreak)}</div><div class="sub">no win between blow-ups</div></div>
+          <div class="kpi"><div class="label">All blow</div><div class="value neg">${fmt.pct(res.pAllBlow)}</div><div class="sub">within the horizon</div></div>
+          <div class="kpi"><div class="label">Same streak</div><div class="value neg">${fmt.pct(res.pAllBlowSameStreak)}</div><div class="sub">all blow, no win between</div></div>
         </div>
         <div class="callout${res.pAllGivenAny > 0.5 ? ' warn' : ''}">
           ${
@@ -353,14 +353,14 @@
           }
           ${stagger === 0 && N > 1 ? '<br>With no stagger every account is identical, so a blow-up always takes all of them at once — copying multiplies payouts <i>and</i> risk. Try staggering starts by a few days.' : ''}
         </div>
-        <h3 class="mt" style="font-size:14px">Accounts blown per run</h3>
+        <h3 class="subhead">Accounts blown per run</h3>
         <div class="chart-box mt"><canvas id="c-blown" role="img" aria-label="Distribution of accounts blown per run"></canvas></div>
         <p class="section-note">Payout model: every N funded days, profit above max(start, max-loss line) + buffer is withdrawn and the split % paid to you. Eval and funded accounts use the same drawdown rules.</p>
       </section>`;
     App.chartDefs.countHist(App.$('#c-blown', host), res.blownHist, {
       xTitle: 'Accounts blown',
       label: 'Runs',
-      colorFn: (v) => (v === 0 ? C().win : v === N ? C().loss : C().accent),
+      colorFn: (v) => (v === 0 ? C().win : v === N ? C().loss : C().be),
       titleFn: (v) => `${v} of ${N} accounts blown`,
     });
   }
@@ -460,9 +460,9 @@
           <div class="hero-sub">Gross ${fmt.usd(res.expectedGross, { sign: true })} · Fees ${fmt.usd(-res.expectedFees)} · ${fmt.usd(res.expectancyUsd, { sign: true })}/trade (${fmt.r(res.expectancyR)})</div>
         </div>
         <div class="kpis mt">
-          <div class="kpi"><div class="label">Expected max losing streak</div><div class="value neg">${fmt.num(res.expMaxLossStreak, 1)}</div><div class="sub">95% of the time ≤ ${res.p95MaxLossStreak}</div></div>
-          <div class="kpi"><div class="label">Max non-win streak</div><div class="value neg">${fmt.num(res.expMaxNonWinStreak, 1)}</div><div class="sub">BE as non-win · 95% ≤ ${res.p95MaxNonWinStreak}</div></div>
-          <div class="kpi"><div class="label">Expectancy / trade</div><div class="value ${App.cls(res.expectancyUsd)}">${fmt.usd(res.expectancyUsd, { sign: true })}</div><div class="sub">${fmt.pts(res.expectancyPts, 1)} pts · ${fmt.r(res.expectancyR)}</div></div>
+          <div class="kpi"><div class="label">Max loss streak</div><div class="value neg">${fmt.num(res.expMaxLossStreak, 1)}</div><div class="sub">expected · 95% of the time ≤ ${res.p95MaxLossStreak}</div></div>
+          <div class="kpi"><div class="label">Non-win streak</div><div class="value neg">${fmt.num(res.expMaxNonWinStreak, 1)}</div><div class="sub">expected max, BE as non-win · 95% ≤ ${res.p95MaxNonWinStreak}</div></div>
+          <div class="kpi"><div class="label">Expectancy</div><div class="value ${App.cls(res.expectancyUsd)}">${fmt.usd(res.expectancyUsd, { sign: true })}</div><div class="sub">per trade · ${fmt.pts(res.expectancyPts, 1)} pts · ${fmt.r(res.expectancyR)}</div></div>
           <div class="kpi"><div class="label">Breakeven win %</div><div class="value">${fmt.pct(res.breakevenWinRate)}</div><div class="sub">of wins + losses</div></div>
         </div>
         <table class="t mt">
@@ -474,7 +474,7 @@
           </tbody>
         </table>
         <div class="chart-box tall mt"><canvas id="c-fan" role="img" aria-label="Projected equity percentile band"></canvas></div>
-        <div class="legend"><span><span class="dot accent"></span>5th–95th percentile band</span><span><span class="ln" style="border-color:${C().accent}"></span>median</span><span><span class="ln dash" style="border-color:${C().ink}"></span>expected</span></div>
+        <div class="legend"><span><span class="sw" style="background:${App.alpha(App.chartDefs.fanColor(res.fan), 0.3)}"></span>5th–95th percentile band</span><span><span class="ln" style="border-color:${App.chartDefs.fanColor(res.fan)}"></span>median</span><span><span class="ln dash" style="border-color:${App.alpha(C().ink, 0.7)}"></span>expected</span></div>
         <p class="section-note">Every win is the avg win, every loss the avg loss, BE trades are 0 pts; fees are charged on every trade. Real results vary more because trade sizes vary.</p>
       </section>`;
     App.chartDefs.fan(App.$('#c-fan', host), res.fan);
