@@ -31,11 +31,20 @@
   }
 
   const NEW_ACCOUNT = '__new__';
-  function accountOptions(keep) {
+  /** futuresOnly: when editing a futures trade, crypto accounts are not offered. */
+  function accountOptions(keep, futuresOnly) {
     return App.activeAccounts(keep)
+      .filter((a) => !futuresOnly || !App.isCrypto(a))
       .map((a) => [a.id, a.name + ' · ' + App.A.TYPE_LABELS[a.type] + (a.archived ? ' (archived)' : '')])
       .concat([[NEW_ACCOUNT, '+ New account…']]);
   }
+
+  /** Point the Add tab at an account (a crypto account shows the crypto form). */
+  App.setAddTarget = function (id, picked) {
+    if (!App.addDraft) App.addDraft = newDraft();
+    App.addDraft.accountId = id;
+    App.addDraft.accountPicked = picked !== false;
+  };
 
   function toForm(t) {
     const out = Object.assign({}, t);
@@ -45,6 +54,10 @@
 
   function render(el, params) {
     const st = App.state.settings;
+    if (params.id) {
+      const ct = App.state.ctrades.find((t) => t.id === params.id);
+      if (ct) return App.cryptoForm(el, ct);
+    }
     const editing = params.id ? App.state.trades.find((t) => t.id === params.id) : null;
     if (params.id && !editing) {
       el.innerHTML = '<section class="card empty"><h2>Trade not found</h2><p>It may have been deleted.</p><a class="btn" href="#/trades">Back to trades</a></section>';
@@ -59,7 +72,10 @@
         d.accountId = App.defaultAddAccount();
         d.accountPicked = false;
       }
-    } else if (!App.account(d.accountId)) d.accountId = App.defaultAddAccount();
+      if (!App.account(d.accountId)) d.accountId = App.state.accounts[0].id;
+    } else if (!App.account(d.accountId) || App.isCrypto(d.accountId)) d.accountId = App.defaultAddAccount({ crypto: false }) || d.accountId;
+    // A crypto account gets the crypto form (spot / perps, leverage, fees in %…).
+    if (!editing && App.isCrypto(d.accountId)) return App.cryptoForm(el, null);
     const instruments = Object.keys(st.instruments);
     const setups = App.allSetups();
     if (d.setup && !setups.includes(d.setup)) setups.push(d.setup);
@@ -69,7 +85,7 @@
       <form id="trade-form" autocomplete="off" novalidate>
         <section class="card stack">
           <div>
-            <label class="field"><span>Account <span id="acc-dot"></span></span><select id="acc-sel" aria-describedby="acc-warn">${App.options(accountOptions(d.accountId), d.accountId)}</select></label>
+            <label class="field"><span>Account <span id="acc-dot"></span></span><select id="acc-sel" aria-describedby="acc-warn">${App.options(accountOptions(d.accountId, !!editing), d.accountId)}</select></label>
             <div class="warnline" id="acc-warn" hidden></div>
           </div>
           <label class="field"><span>Date &amp; time</span><input type="datetime-local" data-k="datetime" required></label>
@@ -157,12 +173,16 @@
     accSel.addEventListener('change', async () => {
       if (accSel.value === NEW_ACCOUNT) {
         accSel.value = d.accountId;
-        const acc = await App.newAccountDialog();
+        const acc = await App.newAccountDialog(editing ? { only: 'futures' } : {});
         if (!acc) return;
         d.accountId = acc.id;
-        accSel.innerHTML = App.options(accountOptions(acc.id), acc.id);
+        accSel.innerHTML = App.options(accountOptions(acc.id, !!editing), acc.id);
       } else d.accountId = accSel.value;
       d.accountPicked = true;
+      if (!editing && App.isCrypto(d.accountId)) {
+        App.rerender();
+        return;
+      }
       paintAccount();
     });
     paintAccount();
@@ -220,6 +240,8 @@
       const contracts = Math.round(Number(d.contracts) || 0);
       const bad = [];
       if (!App.account(d.accountId)) return App.toast('Pick an account');
+      if (App.isCrypto(d.accountId)) return App.toast('Pick a futures account');
+      if (!App.guardSecrets(d.notes, d.setup)) return;
       if (!d.datetime) bad.push('datetime');
       if (entry == null) bad.push('entry');
       if (exit == null) bad.push('exit');

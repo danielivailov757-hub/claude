@@ -182,11 +182,12 @@
       });
     },
 
-    /** Net P&L per group (day of week, hour, setup). */
+    /** Net P&L per group (day of week, hour, setup, coin…). opts.cur: account currency (default USD). */
     pnlBars(canvas, groups, opts) {
       opts = opts || {};
       const horizontal = !!opts.horizontal;
-      const valueAxis = moneyAxis();
+      const money = (v, o) => fmt.money(v, opts.cur || 'USD', o);
+      const valueAxis = moneyAxis(opts.cur && opts.cur !== 'USD' ? { ticks: { callback: (v) => fmt.moneyCompact(v, opts.cur), maxTicksLimit: 6 } } : null);
       const catAxis = plainAxis(horizontal ? { ticks: { autoSkip: false } } : {});
       return App.charts.make(canvas, {
         type: 'bar',
@@ -212,10 +213,91 @@
                 label: (item) => {
                   const g = groups[item.dataIndex];
                   return [
-                    'Net ' + fmt.usd(g.net, { sign: true }),
-                    `${g.count} trades · ${fmt.usd(g.net / g.count, { sign: true })}/trade`,
+                    'Net ' + money(g.net, { sign: true }),
+                    `${g.count} trades · ${money(g.net / g.count, { sign: true })}/trade`,
                     `Win ${fmt.pct(g.winPct)} · BE ${fmt.pct(g.bes / g.count)} · Loss ${fmt.pct(g.losses / g.count)}`,
                   ];
+                },
+              },
+            },
+          },
+        },
+      });
+    },
+
+    /**
+     * Crypto balance over time (TradeCrypto.balanceCurve) with markers for deposits (▲),
+     * withdrawals (▼), transfers (◆) and balance adjustments (●). cur: account currency.
+     */
+    balanceCurve(canvas, curve, cur) {
+      const pts = curve.points;
+      const line = pts.map((p) => ({ x: p.ts, y: p.bal, p }));
+      const MARK = {
+        deposit: { label: 'Deposit', style: 'triangle', rotation: 0, color: C.win },
+        withdrawal: { label: 'Withdrawal', style: 'triangle', rotation: 180, color: C.warn },
+        transfer: { label: 'Transfer', style: 'rectRot', rotation: 0, color: C.accent },
+        adjustment: { label: 'Adjustment', style: 'circle', rotation: 0, color: C.be },
+      };
+      const markers = Object.keys(MARK).map((k) => ({
+        type: 'scatter',
+        label: MARK[k].label,
+        data: line.filter((d) => d.p.kind === k),
+        parsing: false,
+        pointStyle: MARK[k].style,
+        rotation: MARK[k].rotation,
+        pointRadius: 6,
+        pointHoverRadius: 8,
+        backgroundColor: MARK[k].color,
+        borderColor: '#000000',
+        borderWidth: 1.5,
+      }));
+      const last = pts[pts.length - 1];
+      const up = last.bal >= pts[0].bal;
+      const day = 864e5;
+      const span = Math.max(day, last.ts - pts[0].ts);
+      const dateLabel = (ts) => {
+        const d = new Date(ts);
+        const mon = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'][d.getMonth()];
+        return span > 300 * day ? mon + ' ’' + String(d.getFullYear()).slice(2) : mon + ' ' + d.getDate();
+      };
+      const kindLabel = { start: 'Start', trade: 'Trade', cost: 'Open position fees', deposit: 'Deposit', withdrawal: 'Withdrawal', transfer: 'Transfer', adjustment: 'Adjustment' };
+      return App.charts.make(canvas, {
+        type: 'line',
+        data: {
+          datasets: [
+            {
+              label: 'Balance',
+              data: line,
+              parsing: false,
+              borderColor: up ? C.win : C.loss,
+              backgroundColor: alpha(up ? C.win : C.loss, 0.08),
+              fill: 'start',
+              stepped: false,
+              tension: 0,
+              order: 2,
+            },
+          ].concat(markers.map((m) => Object.assign(m, { order: 1 }))),
+        },
+        options: {
+          interaction: { mode: 'nearest', intersect: false, axis: 'x' },
+          scales: {
+            x: plainAxis({ type: 'linear', min: pts[0].ts, max: pts[0].ts + span, ticks: { maxTicksLimit: 5, callback: (v) => dateLabel(v) } }),
+            y: moneyAxis({ ticks: { callback: (v) => fmt.moneyCompact(v, cur), maxTicksLimit: 6 } }),
+          },
+          plugins: {
+            legend: { display: false },
+            tooltip: {
+              filter: (item, i, all) => all.findIndex((o) => o.raw.p === item.raw.p) === i,
+              callbacks: {
+                title: (items) => {
+                  const d = new Date(items[0].raw.x);
+                  return fmt.dateTime(App.isoDate(d)) + ' · ' + (kindLabel[items[0].raw.p.kind] || '');
+                },
+                label: (item) => {
+                  const p = item.raw.p;
+                  const out = ['Balance ' + fmt.money(p.bal, cur)];
+                  if (p.kind !== 'start') out.push((p.kind === 'trade' ? 'P&L ' : 'Amount ') + fmt.money(p.amount, cur, { sign: true }));
+                  return out;
                 },
               },
             },

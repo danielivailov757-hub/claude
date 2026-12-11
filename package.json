@@ -2,9 +2,9 @@
   "name": "futures-trade-analytics",
   "version": "1.0.0",
   "private": true,
-  "description": "Mobile-first trading analytics PWA for MNQ/NQ futures. No build step; this file only exists to run the tests.",
+  "description": "Mobile-first trading analytics PWA for MNQ/NQ futures and crypto. No build step; this file only exists to run the tests.",
   "scripts": {
-    "test": "node --test tests/stats.test.js tests/accounts.test.js",
+    "test": "node --test tests/stats.test.js tests/accounts.test.js tests/crypto.test.js",
     "start": "python3 -m http.server 8000 --directory app"
   }
 }

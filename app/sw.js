@@ -3,8 +3,9 @@
  * The GitHub Actions deploy replaces __BUILD_ID__ with the commit SHA, so every
  * deploy produces a new worker, which the app offers to load with a "Reload" banner.
  * Bump CACHE_VERSION for design or data-layout changes so every phone drops the old cached files.
+ * Live crypto prices (Binance / CoinGecko) are not intercepted: they always go to the network.
  */
-const CACHE_VERSION = 'v3-accounts';
+const CACHE_VERSION = 'v4-crypto';
 const BUILD = '__BUILD_ID__';
 const SHELL = 'ta-shell-' + CACHE_VERSION + '-' + BUILD;
 const RUNTIME = 'ta-runtime-' + CACHE_VERSION;
@@ -18,9 +19,12 @@ const ASSETS = [
   'css/styles.css',
   'js/stats.js',
   'js/csv.js',
+  'js/bip39-english.js',
+  'js/crypto.js',
   'js/accounts.js',
   'js/core.js',
   'js/ui.js',
+  'js/prices.js',
   'js/charts.js',
   'js/views/dashboard.js',
   'js/views/trades.js',
@@ -29,6 +33,8 @@ const ASSETS = [
   'js/views/settings.js',
   'js/views/import.js',
   'js/views/account.js',
+  'js/views/crypto.js',
+  'js/views/crypto-add.js',
   'js/app.js',
   'js/mc-worker.js',
   'icons/icon-192.png',

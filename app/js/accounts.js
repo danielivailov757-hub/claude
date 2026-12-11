@@ -2,8 +2,13 @@
  * accounts.js — trading accounts ("portfolios") and the storage schema, as pure functions.
  *
  * Every trade carries an accountId. Accounts have a type (personal, evaluation,
- * funded or sample), an optional prop firm, a size, a colour tag and their own
+ * funded, sample or crypto), an optional prop firm, a size, a colour tag and their own
  * prop-firm rules. "All accounts" leaves out sample-type accounts unless asked.
+ *
+ * Crypto accounts also have an exchange/wallet name, a base currency (USDT, USD or USDC),
+ * a starting balance and date, and a cash-flow log. Their trades are kept in a separate
+ * list ("ctrades"), so futures trades and crypto trades never mix in one account.
+ * No account field ever holds a seed phrase, private key or API secret.
  *
  * Browser: window.TradeAccounts. Node: module.exports (tested in tests/accounts.test.js).
  * Nothing in here touches the DOM or localStorage, and no function mutates its input.
@@ -15,14 +20,21 @@
 })(typeof globalThis !== 'undefined' ? globalThis : this, function () {
   'use strict';
 
-  /** Bump this when the stored data layout changes, and teach migrate() the step. */
+  /** Layout of accounts + futures trades (and of backup files). migrate() knows the steps. */
   const SCHEMA_VERSION = 2;
+  /**
+   * Layout of everything in storage. 3 = schema 2 + crypto trades in their own list.
+   * The step 2 -> 3 only adds things: accounts and futures trades are left exactly as they were.
+   */
+  const STORAGE_SCHEMA = 3;
 
   const ALL = 'all';
   const MAIN_ID = 'acc-main';
   const SAMPLE_ID = 'acc-sample';
-  const TYPES = ['personal', 'evaluation', 'funded', 'sample'];
-  const TYPE_LABELS = { personal: 'Personal', evaluation: 'Evaluation', funded: 'Funded', sample: 'Sample' };
+  const TYPES = ['personal', 'evaluation', 'funded', 'sample', 'crypto'];
+  const TYPE_LABELS = { personal: 'Personal', evaluation: 'Evaluation', funded: 'Funded', sample: 'Sample', crypto: 'Crypto' };
+  const CURRENCIES = ['USDT', 'USD', 'USDC'];
+  const FLOW_TYPES = ['deposit', 'withdrawal', 'transfer', 'adjustment'];
   const DD_TYPES = ['eod', 'intraday', 'static'];
   /** Colour tags. Green and red are left out on purpose: they mean win and loss everywhere else. */
   const COLORS = ['#3B82F6', '#8B5CF6', '#06B6D4', '#F59E0B', '#EC4899', '#F97316', '#FFFFFF', '#A3A3A3'];
@@ -33,6 +45,7 @@
   /** Ids the sample generator has always used: 's-<run tag>-<n>'. */
   const SAMPLE_ID_RE = /^s-[0-9a-z]+-\d+$/;
   const COLOR_RE = /^#[0-9a-fA-F]{6}$/;
+  const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 
   function defaultUid() {
     return Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
@@ -47,13 +60,43 @@
   /* Accounts                                                            */
   /* ------------------------------------------------------------------ */
 
+  /** Cash-flow entries of a crypto account: valid type, signed amount (+ in, − out), an id. */
+  function normalizeFlows(list) {
+    return (Array.isArray(list) ? list : [])
+      .filter((f) => f && typeof f === 'object')
+      .map((f, i) => {
+        const type = FLOW_TYPES.includes(f.type) ? f.type : 'deposit';
+        let amount = Number(f.amount);
+        if (!Number.isFinite(amount)) amount = 0;
+        if (type === 'deposit') amount = Math.abs(amount);
+        if (type === 'withdrawal') amount = -Math.abs(amount);
+        return Object.assign({}, f, {
+          id: String(f.id || 'f' + i + '-' + String(f.datetime || '').replace(/\D/g, '')),
+          type,
+          amount,
+          datetime: String(f.datetime || ''),
+          note: String(f.note == null ? '' : f.note),
+        });
+      });
+  }
+
   /** A complete account object from partial fields. Unknown extra fields are kept. */
   function makeAccount(fields, index) {
     const a = fields || {};
     const i = index || 0;
     const type = TYPES.includes(a.type) ? a.type : 'personal';
     const r = a.rules || {};
-    return Object.assign({}, a, {
+    const crypto =
+      type === 'crypto'
+        ? {
+            exchange: String(a.exchange == null ? '' : a.exchange).trim(),
+            currency: CURRENCIES.includes(a.currency) ? a.currency : 'USDT',
+            startBalance: num(a.startBalance, 0),
+            startDate: DATE_RE.test(a.startDate || '') ? a.startDate : '',
+            cashflow: normalizeFlows(a.cashflow),
+          }
+        : null;
+    return Object.assign({}, a, crypto, {
       id: String(a.id || ''),
       name: String(a.name == null ? '' : a.name).trim() || (type === 'sample' ? 'Sample' : 'Account ' + (i + 1)),
       type,
@@ -95,6 +138,9 @@
   }
 
   const isSampleAccount = (a) => !!a && a.type === 'sample';
+  const isCryptoAccount = (a) => !!a && a.type === 'crypto';
+  /** Futures accounts and crypto accounts keep different trades: moves stay in one family. */
+  const sameFamily = (a, b) => !!a && !!b && isCryptoAccount(a) === isCryptoAccount(b);
 
   /** A trade made by the sample generator: the `sample` flag, or its id pattern (kept even after an edit). */
   function isSampleTrade(t) {
@@ -200,6 +246,50 @@
     return { schemaVersion: SCHEMA_VERSION, accounts, trades, report };
   }
 
+  /** Crypto trades that can be read: objects with a date and an entry price. Missing ids are filled in. */
+  function cleanCryptoTrades(list, uid) {
+    return (Array.isArray(list) ? list : [])
+      .filter((t) => t && typeof t === 'object' && t.datetime && t.entry != null && t.entry !== '')
+      .map((t) => (t.id ? t : Object.assign({ id: uid() }, t)));
+  }
+
+  /**
+   * Upgrade everything in storage to STORAGE_SCHEMA. Pure: never mutates the input.
+   * data: { schema, accounts, trades, ctrades, settings }
+   *   1 -> 2: accounts are created (see migrate()).
+   *   2 -> 3: crypto trades get their own list. Nothing else changes: the accounts and
+   *           futures trades come back exactly as they went in.
+   *   3:      a crypto trade whose account is gone moves to a crypto account
+   *           (one named "Crypto" is created if there is none), so nothing is lost.
+   * Returns { schema, accounts, trades, ctrades, report: { from, to, main, sample, kept, crypto, rehomed } }.
+   */
+  function migrateStorage(data, opts) {
+    data = data || {};
+    const uid = (opts && opts.uid) || defaultUid;
+    const from = Number(data.schema) || 0;
+    const m = migrate({ schemaVersion: from >= 2 ? 2 : from || undefined, accounts: data.accounts, trades: data.trades, settings: data.settings }, { uid });
+    let accounts = m.accounts;
+    const report = Object.assign({}, m.report, { from: from || m.report.from, to: STORAGE_SCHEMA, crypto: 0, rehomed: 0 });
+    const cryptoIds = new Set(accounts.filter(isCryptoAccount).map((a) => a.id));
+    let homeId = null;
+    const ctrades = cleanCryptoTrades(data.ctrades, uid).map((t) => {
+      report.crypto++;
+      if (cryptoIds.has(t.accountId)) return t;
+      if (!homeId) {
+        const found = accounts.find((a) => isCryptoAccount(a) && !a.archived) || accounts.find(isCryptoAccount);
+        if (found) homeId = found.id;
+        else {
+          const acc = makeAccount({ id: freeId(accounts, 'acc-crypto', uid), name: uniqueName(accounts, 'Crypto'), type: 'crypto' }, accounts.length);
+          accounts = accounts.concat(acc);
+          homeId = acc.id;
+        }
+      }
+      report.rehomed++;
+      return Object.assign({}, t, { accountId: homeId });
+    });
+    return { schema: STORAGE_SCHEMA, accounts, trades: m.trades, ctrades, report };
+  }
+
   /* ------------------------------------------------------------------ */
   /* Selection, totals and bulk operations                               */
   /* ------------------------------------------------------------------ */
@@ -285,23 +375,34 @@
     const acc = state.accounts.find((a) => a.id === id);
     if (!acc) throw new Error('Account not found');
     if (state.accounts.length <= 1) throw new Error('Keep at least one account');
-    const own = state.trades.filter((t) => t.accountId === id).map((t) => t.id);
-    let trades = state.trades;
+    // A crypto account's trades are in the crypto list; they can only move to another crypto account.
+    const key = isCryptoAccount(acc) ? 'ctrades' : 'trades';
+    const list = state[key] || [];
+    const own = list.filter((t) => t.accountId === id).map((t) => t.id);
+    let out = list;
     let moved = 0;
     let deleted = 0;
     if (own.length) {
       if (opts.trades === 'move') {
-        if (!opts.to || opts.to === id || !state.accounts.some((a) => a.id === opts.to)) throw new Error('Pick another account to move the trades to');
-        const r = moveTrades(state.trades, own, opts.to, state.accounts);
-        trades = r.trades;
+        const to = opts.to && opts.to !== id ? state.accounts.find((a) => a.id === opts.to) : null;
+        if (!to) throw new Error('Pick another account to move the trades to');
+        if (!sameFamily(acc, to)) throw new Error(isCryptoAccount(acc) ? 'Crypto trades can only move to another crypto account' : 'Futures trades cannot move into a crypto account');
+        const r = moveTrades(list, own, opts.to, state.accounts);
+        out = r.trades;
         moved = r.moved;
       } else if (opts.trades === 'delete') {
-        const r = deleteTrades(state.trades, own);
-        trades = r.trades;
+        const r = deleteTrades(list, own);
+        out = r.trades;
         deleted = r.deleted;
       } else throw new Error('Choose what happens to the trades');
     }
-    return { accounts: state.accounts.filter((a) => a.id !== id), trades, moved, deleted };
+    return {
+      accounts: state.accounts.filter((a) => a.id !== id),
+      trades: key === 'trades' ? out : state.trades,
+      ctrades: key === 'ctrades' ? out : state.ctrades || [],
+      moved,
+      deleted,
+    };
   }
 
   /* ------------------------------------------------------------------ */
@@ -313,15 +414,18 @@
     opts = opts || {};
     const one = opts.accountId ? state.accounts.find((a) => a.id === opts.accountId) : null;
     if (opts.accountId && !one) throw new Error('Account not found');
+    const ct = state.ctrades || [];
     const out = {
       app: 'futures-trade-analytics',
       version: SCHEMA_VERSION,
       schemaVersion: SCHEMA_VERSION,
+      storageSchema: STORAGE_SCHEMA,
       scope: one ? 'account' : 'all',
       exportedAt: opts.now || new Date().toISOString(),
       settings: state.settings,
       accounts: one ? [one] : state.accounts,
       trades: one ? state.trades.filter((t) => t.accountId === one.id) : state.trades,
+      ctrades: one ? ct.filter((t) => t.accountId === one.id) : ct,
     };
     if (!one) out.prop = state.prop;
     return out;
@@ -329,8 +433,9 @@
 
   /**
    * Read any backup this app ever wrote: a v1 file (no accounts; migrated like stored data),
-   * a full v2 file, or a single-account v2 file.
-   * Returns { kind: 'legacy' | 'full' | 'account', accounts, trades, settings, prop, report }.
+   * a full v2 file, or a single-account v2 file (with crypto accounts and trades from
+   * storage schema 3 on).
+   * Returns { kind: 'legacy' | 'full' | 'account', accounts, trades, ctrades, settings, prop, report }.
    */
   function readBackup(data, opts) {
     if (!data || typeof data !== 'object' || !Array.isArray(data.trades)) throw new Error('Not a backup file (no "trades" list).');
@@ -339,14 +444,18 @@
     const clean = data.trades
       .filter((t) => t && typeof t === 'object' && t.datetime && t.entry != null && t.exit != null)
       .map((t) => (t.id ? t : Object.assign({ id: uid() }, t)));
-    const m = migrate({ schemaVersion: hasAccounts ? data.schemaVersion || 2 : 1, trades: clean, accounts: hasAccounts ? data.accounts : null, settings: data.settings }, { uid });
+    const m = migrateStorage(
+      { schema: hasAccounts ? 3 : 1, trades: clean, ctrades: hasAccounts ? data.ctrades : [], accounts: hasAccounts ? data.accounts : null, settings: data.settings },
+      { uid }
+    );
     return {
       kind: !hasAccounts ? 'legacy' : data.scope === 'account' ? 'account' : 'full',
       accounts: m.accounts,
       trades: m.trades,
+      ctrades: m.ctrades,
       settings: data.settings || null,
       prop: data.prop || null,
-      report: m.report,
+      report: Object.assign({}, m.report, { from: hasAccounts ? Number(data.schemaVersion) || 2 : 1, to: SCHEMA_VERSION }),
     };
   }
 
@@ -358,39 +467,58 @@
    *           single-account file → replaces just that account and its trades.
    */
   function mergeBackup(state, backup, mode) {
+    const inCrypto = backup.ctrades || [];
     if (mode === 'replace' && backup.kind !== 'account') {
-      return { accounts: backup.accounts.slice(), trades: backup.trades.slice(), accountsAdded: backup.accounts.length, tradesIn: backup.trades.length };
+      return { accounts: backup.accounts.slice(), trades: backup.trades.slice(), ctrades: inCrypto.slice(), accountsAdded: backup.accounts.length, tradesIn: backup.trades.length + inCrypto.length };
     }
     const have = new Set(state.accounts.map((a) => a.id));
-    const used = new Set(backup.trades.map((t) => t.accountId));
+    const used = new Set(backup.trades.map((t) => t.accountId).concat(inCrypto.map((t) => t.accountId)));
     let accounts = state.accounts.slice();
     let accountsAdded = 0;
     for (const a of backup.accounts) {
       if (have.has(a.id)) {
         if (mode === 'replace') accounts = accounts.map((x) => (x.id === a.id ? a : x));
+        else if (isCryptoAccount(a)) {
+          // Merge: keep your account, add the cash-flow entries it doesn't have yet.
+          accounts = accounts.map((x) => {
+            if (x.id !== a.id || !isCryptoAccount(x)) return x;
+            const ids = new Set((x.cashflow || []).map((f) => f.id));
+            const extra = (a.cashflow || []).filter((f) => !ids.has(f.id));
+            return extra.length ? Object.assign({}, x, { cashflow: (x.cashflow || []).concat(extra) }) : x;
+          });
+        }
         continue;
       }
       if (backup.kind === 'legacy' && !used.has(a.id)) continue;
       accounts.push(Object.assign({}, a, { name: uniqueName(accounts, a.name) }));
       accountsAdded++;
     }
-    let base = state.trades;
-    if (mode === 'replace') {
-      const ids = new Set(backup.accounts.map((a) => a.id));
-      base = base.filter((t) => !ids.has(t.accountId));
-    }
-    const byId = new Map(base.map((t) => [t.id, t]));
-    for (const t of backup.trades) byId.set(t.id, t);
-    return { accounts, trades: Array.from(byId.values()), accountsAdded, tradesIn: backup.trades.length };
+    const ids = new Set(backup.accounts.map((a) => a.id));
+    const combine = (mine, theirs) => {
+      const base = mode === 'replace' ? mine.filter((t) => !ids.has(t.accountId)) : mine;
+      const byId = new Map(base.map((t) => [t.id, t]));
+      for (const t of theirs) byId.set(t.id, t);
+      return Array.from(byId.values());
+    };
+    return {
+      accounts,
+      trades: combine(state.trades, backup.trades),
+      ctrades: combine(state.ctrades || [], inCrypto),
+      accountsAdded,
+      tradesIn: backup.trades.length + inCrypto.length,
+    };
   }
 
   return {
     SCHEMA_VERSION,
+    STORAGE_SCHEMA,
     ALL,
     MAIN_ID,
     SAMPLE_ID,
     TYPES,
     TYPE_LABELS,
+    CURRENCIES,
+    FLOW_TYPES,
     DD_TYPES,
     COLORS,
     SAMPLE_COLOR,
@@ -399,11 +527,16 @@
     defaultAccounts,
     normalizeAccounts,
     isSampleAccount,
+    isCryptoAccount,
+    sameFamily,
+    normalizeFlows,
     isSampleTrade,
     uniqueName,
     ensureSampleAccount,
     propRules,
     migrate,
+    migrateStorage,
+    cleanCryptoTrades,
     scopeTrades,
     scopeAccounts,
     countByAccount,
