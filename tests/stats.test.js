@@ -65,6 +65,37 @@ test('breakeven classification is inclusive of the ±X threshold', () => {
   assert.equal(t.outcome, 'BE');
 });
 
+test('the WIN / BE / LOSS label follows net P&L after commissions', () => {
+  // +2.5 pts on 1 contract at $2/pt with $5 a side: gross +$5, fees $10, net −$5 = −2.5 net pts → LOSS.
+  const pricey = { instruments: { HC: { pointValue: 2, commission: 5 } }, beThreshold: 2 };
+  const t = S.computeTrade({ instrument: 'HC', side: 'long', contracts: 1, entry: 100, exit: 102.5 }, pricey);
+  assert.equal(t.resultPts, 2.5);
+  close(t.netUsd, -5);
+  close(t.netPts, -2.5);
+  assert.equal(t.outcome, 'LOSS');
+  // A fee column from an import counts too: 2 MNQ short +3 pts = +$12, fees $20 → −$8 = −2 net pts → BE (inclusive).
+  const imp = S.computeTrade({ instrument: 'MNQ', side: 'short', contracts: 2, entry: 100, exit: 97, fees: 20 }, settings);
+  close(imp.netUsd, -8);
+  assert.equal(imp.outcome, 'BE');
+  // Stopped out at the entry: −$6.20 of fees on 5 MNQ = −0.62 net pts → BE.
+  const flat = S.computeTrade({ instrument: 'MNQ', side: 'long', contracts: 5, entry: 100, exit: 100 }, settings);
+  close(flat.netPts, -0.62);
+  assert.equal(flat.outcome, 'BE');
+  // −2 pts on 1 MNQ: −$4 − $1.24 fees = −2.62 net pts → LOSS (outside the ±2 band once fees count).
+  const lossy = S.computeTrade({ instrument: 'MNQ', side: 'long', contracts: 1, entry: 100, exit: 98 }, settings);
+  close(lossy.netPts, -2.62);
+  assert.equal(lossy.outcome, 'LOSS');
+  // A clear winner is still a WIN: +54 pts on 5 MNQ = +$533.80 net.
+  const win = S.computeTrade({ instrument: 'MNQ', side: 'long', contracts: 5, entry: 21000, exit: 21054 }, settings);
+  assert.ok(win.netUsd > 0);
+  assert.equal(win.outcome, 'WIN');
+  // Never a WIN with a negative net, or a LOSS with a positive one.
+  for (const x of S.computeTrades(S.generateSampleTrades(300, { seed: 3 }), settings)) {
+    if (x.outcome === 'WIN') assert.ok(x.netUsd > 0);
+    if (x.outcome === 'LOSS') assert.ok(x.netUsd < 0);
+  }
+});
+
 test('stop on the wrong side means no initial risk -> R is null', () => {
   const t = S.computeTrade({ instrument: 'MNQ', side: 'long', contracts: 1, entry: 100, stop: 105, exit: 110 }, settings);
   assert.equal(t.riskPts, null);

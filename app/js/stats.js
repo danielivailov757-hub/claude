@@ -107,7 +107,10 @@
   /* Per-trade math                                                      */
   /* ------------------------------------------------------------------ */
 
-  /** WIN / BE / LOSS. A trade is breakeven when |result| <= threshold points. */
+  /**
+   * WIN / BE / LOSS. A trade is breakeven when |result| <= threshold points.
+   * computeTrade passes the NET result in points (net $ ÷ ($/pt × contracts)), so fees count.
+   */
   function classify(resultPts, beThreshold) {
     const th = beThreshold == null ? 2 : beThreshold;
     if (Math.abs(resultPts) <= th + EPS) return 'BE';
@@ -159,6 +162,8 @@
     const feeOverride = toNum(t.fees);
     const fees = feeOverride != null ? Math.abs(feeOverride) : roundTripFees(inst.commission, qty);
     const netUsd = grossUsd - fees;
+    // The label follows the final net P&L: the band is ±X points of net result per contract.
+    const netPts = pv > 0 && qty > 0 ? netUsd / (pv * qty) : resultPts;
     const dt = parseLocalDateTime(t.datetime);
     const mfe = toNum(t.mfe);
     return Object.assign({}, t, {
@@ -176,8 +181,9 @@
       grossUsd: grossUsd,
       fees: fees,
       netUsd: netUsd,
+      netPts: netPts,
       r: rMultiple(resultPts, riskPts),
-      outcome: classify(resultPts, beThreshold),
+      outcome: classify(netPts, beThreshold),
       ts: dt ? dt.ts : 0,
       date: dt ? dt.date : '',
       dow: dt ? dt.dow : null,

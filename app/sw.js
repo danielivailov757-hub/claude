@@ -5,7 +5,7 @@
  * Bump CACHE_VERSION for design or data-layout changes so every phone drops the old cached files.
  * Live crypto prices (Binance / CoinGecko) are not intercepted: they always go to the network.
  */
-const CACHE_VERSION = 'v4-crypto';
+const CACHE_VERSION = 'v5-crypto-pnl-fixes';
 const BUILD = '__BUILD_ID__';
 const SHELL = 'ta-shell-' + CACHE_VERSION + '-' + BUILD;
 const RUNTIME = 'ta-runtime-' + CACHE_VERSION;

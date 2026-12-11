@@ -29,14 +29,24 @@
   const MARKET_LABELS = { spot: 'Spot', perp: 'Perpetual' };
   const MAX_LEVERAGE = 125;
 
-  /** Fee rates are % of notional per side. mmr = maintenance margin rate in %. bePct in %. */
+  /**
+   * Fee rates are % of notional per side. mmr = maintenance margin rate in %.
+   * Breakeven band on the FINAL net P&L: ± beUsd (quote currency) or, with beMode 'r', ± beR
+   * of the initial risk (trades without a stop fall back to beUsd).
+   */
   const DEFAULTS = {
     fees: { spot: { maker: 0.1, taker: 0.1 }, perp: { maker: 0.02, taker: 0.055 } },
     mmr: 0.5,
-    bePct: 0.05,
+    beMode: 'usd',
+    beUsd: 0.5,
+    beR: 0.05,
     leverage: 10,
     riskPct: 1,
   };
+  const BE_MODES = ['usd', 'r'];
+  const SIZE_MODES = ['coin', 'quote', 'margin'];
+  /** Funding bigger than this share of the position value is almost certainly a typo (or profit). */
+  const FUNDING_WARN_SHARE = 0.01;
 
   const FLOW_TYPES = ['deposit', 'withdrawal', 'transfer', 'adjustment'];
   const FLOW_LABELS = { deposit: 'Deposit', withdrawal: 'Withdrawal', transfer: 'Transfer', adjustment: 'Adjustment' };
@@ -169,16 +179,41 @@
   }
 
   /**
-   * Everything about one crypto trade. opts: { bePct, mmr } in %.
-   * A trade without an exit price (and without an exchange-reported P&L) is an OPEN position.
-   * Fees: t.feeSpec { entryPct, exitPct } recomputes them from prices (so closing a
-   * position adds the exit fee); otherwise t.fees is the total in quote currency.
-   * Funding: + paid, − received (perps only).
-   * t.pnl: net P&L reported by an import that has no exit price (used only when exit is missing).
+   * WIN / BE / LOSS from the FINAL net P&L (after fees and funding), never from the price move.
+   * opts: { beMode: 'usd' | 'r', beUsd, beR }. 'r' needs the risk in quote currency (a stop);
+   * without one the quote-currency band is used. null when there is no net P&L (open).
+   */
+  function outcomeOf(net, riskUsd, opts) {
+    opts = opts || {};
+    if (net == null || !Number.isFinite(net)) return null;
+    let x = net;
+    let th = num(opts.beUsd);
+    if (th == null || th < 0) th = DEFAULTS.beUsd;
+    if (opts.beMode === 'r' && riskUsd > 0) {
+      x = net / riskUsd;
+      th = num(opts.beR);
+      if (th == null || th < 0) th = DEFAULTS.beR;
+    }
+    if (Math.abs(x) <= th + EPS) return 'BE';
+    return x > 0 ? 'WIN' : 'LOSS';
+  }
+
+  /**
+   * Everything about one crypto trade. opts: { beMode, beUsd, beR, mmr (%) }.
+   *
+   * P&L comes from one of two sources:
+   *  - prices (default):  gross = dir × (exit − entry) × qty   (dir +1 long, −1 short)
+   *                       net   = gross − fees − funding
+   *  - the exchange (t.pnlMode 'exchange'): t.pnl is the realized P&L the exchange shows and is
+   *    taken as the truth. It already includes fees unless t.pnlExFees is set, in which case
+   *    net = pnl − fees. Imports without an exit price use t.pnl the same way.
+   * A trade with neither an exit price nor a reported P&L is an OPEN position.
+   * Fees: t.feeSpec { entryPct, exitPct } recomputes them from entry and exit notional (so closing
+   * a position adds the exit fee); otherwise t.fees is the total in quote currency.
+   * Funding (perps only): stored signed, + paid (a cost), − received (income).
    */
   function computeCryptoTrade(t, opts) {
     opts = opts || {};
-    const bePct = (opts.bePct != null ? Number(opts.bePct) : DEFAULTS.bePct) / 100;
     const market = t.market === 'perp' ? 'perp' : 'spot';
     const side = t.side === 'short' ? 'short' : 'long';
     const dir = side === 'short' ? -1 : 1;
@@ -189,9 +224,10 @@
     const stop = num(t.stop);
     const tp = num(t.tp);
     const lev = clampLeverage(t.leverage, market);
-    const reported = exit == null ? num(t.pnl) : null;
+    const exchange = t.pnlMode === 'exchange';
+    const reported = exchange || exit == null ? num(t.pnl) : null;
     const open = exit == null && reported == null;
-    const fees = t.feeSpec && entry != null && qty
+    const fees = !exchange && t.feeSpec && entry != null && qty
       ? feesFromPct(entry, exit, qty, t.feeSpec.entryPct, t.feeSpec.exitPct)
       : Math.abs(num(t.fees) || 0);
     const funding = market === 'perp' ? num(t.funding) || 0 : 0;
@@ -200,24 +236,27 @@
 
     let gross = null;
     let net = null;
-    if (!open) {
-      if (exit != null && entry != null && qty) gross = dir * (exit - entry) * qty;
-      else if (reported != null) gross = reported + fees + funding;
-      if (gross != null) net = gross - fees - funding;
+    let pnlSource = null;
+    if (reported != null) {
+      // The exchange's number is the truth: fees (and funding) are inside it unless told otherwise.
+      net = reported - (t.pnlExFees ? fees : 0);
+      gross = net + fees + funding;
+      pnlSource = exchange ? 'exchange' : 'import';
+    } else if (!open && exit != null && entry != null && qty) {
+      gross = dir * (exit - entry) * qty;
+      net = gross - fees - funding;
+      pnlSource = 'prices';
     }
     const movePct = exit != null && entry ? (dir * (exit - entry)) / entry : gross != null && notional ? gross / notional : null;
     const risk = stop != null && entry != null && stop !== entry ? Math.abs(entry - stop) : null;
     const riskUsd = risk != null && qty ? risk * qty : null;
+    // r: price R (move ÷ stop distance), as for futures. netR: net P&L ÷ risk, after fees and funding.
     let r = null;
     if (!open && risk) {
-      if (exit != null) r = (dir * (exit - entry)) / risk;
+      if (exit != null && pnlSource === 'prices') r = (dir * (exit - entry)) / risk;
       else if (riskUsd && gross != null) r = gross / riskUsd;
     }
-    let outcome = null;
-    if (net != null) {
-      if (movePct != null) outcome = Math.abs(movePct) <= bePct + EPS ? 'BE' : movePct > 0 ? 'WIN' : 'LOSS';
-      else outcome = Math.abs(net) < 1e-6 ? 'BE' : net > 0 ? 'WIN' : 'LOSS';
-    }
+    const outcome = outcomeOf(net, riskUsd, opts);
     const p = S.parseLocalDateTime(t.datetime) || {};
     const c = S.parseLocalDateTime(t.closedAt || '');
     const pp = parsePair(t.pair);
@@ -245,9 +284,11 @@
       margin,
       grossUsd: gross,
       netUsd: net,
+      pnlSource,
       movePct,
       roe: net != null && margin ? net / margin : null,
       r,
+      netR: net != null && riskUsd ? net / riskUsd : null,
       riskUsd,
       plannedR: tp != null && risk ? (dir * (tp - entry)) / risk : null,
       liq: liquidationPrice({ market, side, entry, leverage: lev, mmr: opts.mmr }),
@@ -321,13 +362,48 @@
     };
   }
 
+  /**
+   * Coins from what the size field holds. mode: 'coin' (quantity), 'quote' (position value)
+   * or 'margin' (position value ÷ leverage, perps). null when it cannot be worked out yet.
+   */
+  function qtyFromSize(mode, size, entry, leverage, market) {
+    const v = num(size);
+    if (v == null || !(v > 0)) return null;
+    if (mode !== 'quote' && mode !== 'margin') return v;
+    const e = num(entry);
+    if (!(e > 0)) return null;
+    const L = mode === 'margin' ? clampLeverage(leverage, market) : 1;
+    return (v * L) / e;
+  }
+
+  /** The three ways to read a size: { qty (coins), value (qty × entry), margin (value ÷ leverage) }. */
+  function sizeViews(qty, entry, leverage, market) {
+    const q = num(qty);
+    const e = num(entry);
+    if (!(q > 0) || !(e > 0)) return { qty: q > 0 ? q : null, value: null, margin: null };
+    const value = q * e;
+    return { qty: q, value, margin: value / clampLeverage(leverage, market) };
+  }
+
+  /** True when the funding on a computed trade is more than 1% of the position value. */
+  function fundingLooksWrong(c) {
+    if (!c || c.market !== 'perp' || !c.funding || !(c.notional > 0)) return false;
+    return Math.abs(c.funding) > FUNDING_WARN_SHARE * c.notional + EPS;
+  }
+
   /** Problems that block saving a trade from the form (strings). */
   function validateTrade(t) {
     const errs = [];
+    const exchange = t.pnlMode === 'exchange';
     if (!parsePair(t.pair).pair) errs.push('Pick a coin / pair');
     if (!S.parseLocalDateTime(t.datetime)) errs.push('Set the date and time');
-    if (!(num(t.entry) > 0)) errs.push('Entry price must be above 0');
-    if (!(num(t.qty) > 0) && !(t.exit == null && num(t.pnl) != null)) errs.push('Enter the quantity or the position size');
+    if (exchange) {
+      if (num(t.pnl) == null) errs.push('Enter the realized P&L the exchange shows');
+      if (t.entry != null && t.entry !== '' && !(num(t.entry) > 0)) errs.push('Entry price must be above 0');
+    } else {
+      if (!(num(t.entry) > 0)) errs.push('Entry price must be above 0');
+      if (!(num(t.qty) > 0) && !(t.exit == null && num(t.pnl) != null)) errs.push('Enter the quantity or the position size');
+    }
     if (t.exit != null && t.exit !== '' && !(num(t.exit) > 0)) errs.push('Exit price must be above 0');
     if (t.market === 'perp') {
       const L = Number(t.leverage);
@@ -1100,6 +1176,9 @@
     MARKET_LABELS,
     MAX_LEVERAGE,
     DEFAULTS,
+    BE_MODES,
+    SIZE_MODES,
+    FUNDING_WARN_SHARE,
     FLOW_TYPES,
     FLOW_LABELS,
     PAIRS,
@@ -1116,10 +1195,14 @@
     feesFromPct,
     feeRate,
     liquidationPrice,
+    outcomeOf,
     computeCryptoTrade,
     computeCryptoTrades,
     unrealizedPnl,
     positionSize,
+    qtyFromSize,
+    sizeViews,
+    fundingLooksWrong,
     validateTrade,
     makeFlow,
     ledger,

@@ -106,7 +106,7 @@
         <span class="ti-check" aria-hidden="true"></span>
         <div class="ti-top"><span class="badge ${t.side}">${t.side === 'long' ? 'LONG' : 'SHORT'}</span>${esc(t.pair)}<span class="setup">· ${lev}${t.setup ? ' · ' + esc(t.setup) : ''}</span></div>
         <div class="ti-net ${App.cls(t.netUsd)}">${money(t.netUsd, cur, { sign: true })}</div>
-        <div class="ti-sub">${acc ? `<span class="ti-acct">${App.accountDot(acc)}<span>${esc(acc.name)}</span></span> · ` : ''}${esc(time)}${t.exit != null ? ` · ${fmt.price(t.entry)} → ${fmt.price(t.exit)} · ${fmt.signed(t.movePct * 100, 2)}%` : ' · P&L imported'}${t.roe != null && t.market === 'perp' ? ` · ROE ${fmt.signed(t.roe * 100, 1)}%` : ''}</div>
+        <div class="ti-sub">${acc ? `<span class="ti-acct">${App.accountDot(acc)}<span>${esc(acc.name)}</span></span> · ` : ''}${esc(time)}${t.exit != null && t.entry != null ? ` · ${fmt.price(t.entry)} → ${fmt.price(t.exit)} · ${fmt.signed(t.movePct * 100, 2)}%` : ''}${t.pnlSource === 'exchange' ? ' · P&L from exchange' : t.pnlSource === 'import' ? ' · P&L imported' : ''}${t.roe != null && t.market === 'perp' ? ` · ROE ${fmt.signed(t.roe * 100, 1)}%` : ''}</div>
         <div class="ti-r">${t.r != null ? fmt.r(t.r) + ' ' : ''}<span class="badge ${t.outcome.toLowerCase()}">${t.outcome}</span></div>
       </a></li>`;
   };
@@ -127,16 +127,28 @@
   /** Form validator: keep the dialog open (and the text out of storage) when a note looks like a secret. */
   const secretNote = (v) => (T.looksLikeSecret(v.note) ? 'That note looks like a seed phrase, private key or API secret — it is never saved. Remove it.' : '');
 
-  App.closePositionDialog = async function (trade) {
+  /** The warning shown before saving funding above 1% of the position value. */
+  App.FUNDING_WARNING = 'This looks too big for funding. Did you mean to enter profit?';
+
+  App.closePositionDialog = async function (trade, prev) {
     const c = T.computeCryptoTrade(trade, App.cryptoOpts());
     const acc = App.account(trade.accountId);
     const cur = App.currency(acc);
     const pr = App.prices.get(c.pair);
+    const p = prev || {};
+    const val = (k, fallback) => (p[k] != null ? String(p[k]) : fallback);
     const fields = [
-      { key: 'exit', label: 'Exit price', type: 'num', value: pr ? String(+pr.price.toPrecision(8)) : '', required: true, placeholder: fmt.price(c.entry) },
-      { key: 'closedAt', label: 'Closed at', type: 'datetime', value: nowLocal() },
+      { key: 'exit', label: 'Exit price', type: 'num', value: val('exit', pr ? String(+pr.price.toPrecision(8)) : ''), required: true, placeholder: fmt.price(c.entry) },
+      { key: 'closedAt', label: 'Closed at', type: 'datetime', value: val('closedAt', nowLocal()) },
     ];
-    if (c.market === 'perp') fields.push({ key: 'funding', label: `Funding ${cur} (+ paid, − received)`, type: 'num', value: trade.funding ? String(trade.funding) : '', placeholder: '0' });
+    if (c.market === 'perp') {
+      // Funding is a cost when paid and income when received; the amount is always positive.
+      const f = Number(trade.funding) || 0;
+      fields.push(
+        { key: 'fundingDir', label: 'Funding', type: 'select', value: val('fundingDir', f < 0 ? 'received' : 'paid'), options: [['paid', 'Paid (a cost)'], ['received', 'Received (income)']] },
+        { key: 'funding', label: `Funding amount ${cur}`, type: 'num', value: val('funding', f ? String(Math.abs(f)) : ''), placeholder: '0' }
+      );
+    }
     if (trade.feeSpec) {
       fields.push({
         key: 'exitKind',
@@ -154,16 +166,26 @@
       message: `${fmt.qty(c.qty)} @ ${fmt.price(c.entry)}${c.market === 'perp' ? ` · ${fmt.num(c.leverage, 0)}x` : ''}${pr ? ` · last price ${fmt.price(pr.price)}` : ''}`,
       ok: 'Close position',
       fields,
-      validate: (v) => (!(v.exit > 0) ? 'Enter the exit price' : v.closedAt && v.closedAt < trade.datetime ? 'Close time is before the entry' : ''),
+      validate: (v) =>
+        !(v.exit > 0) ? 'Enter the exit price' : v.closedAt && v.closedAt < trade.datetime ? 'Close time is before the entry' : v.funding != null && v.funding < 0 ? 'Enter funding as a positive amount, then pick Paid or Received' : '',
     });
     if (!vals) return false;
     const next = Object.assign({}, trade, { exit: vals.exit, closedAt: vals.closedAt || nowLocal() });
-    if (vals.funding != null) next.funding = vals.funding;
+    if (c.market === 'perp') next.funding = (vals.fundingDir === 'received' ? -1 : 1) * Math.abs(vals.funding || 0);
     if (trade.feeSpec) {
       const kind = vals.exitKind === 'maker' ? 'maker' : 'taker';
       next.feeSpec = Object.assign({}, trade.feeSpec, { exit: kind, exitPct: T.feeRate(App.state.settings, c.market, kind) });
       next.fees = T.feesFromPct(next.entry, next.exit, next.qty, next.feeSpec.entryPct, next.feeSpec.exitPct);
     } else if (vals.fees != null) next.fees = Math.abs(vals.fees);
+    if (T.fundingLooksWrong(T.computeCryptoTrade(next, App.cryptoOpts()))) {
+      const go = await App.confirm({
+        title: 'Check the funding',
+        message: `${App.FUNDING_WARNING} Funding of ${money(Math.abs(next.funding), cur, { d: 2 })} is more than 1% of the ${money(c.notional, cur, { d: 0 })} position. Profit comes from the exit price.`,
+        ok: 'Save anyway',
+        cancel: 'Go back',
+      });
+      if (!go) return App.closePositionDialog(trade, vals);
+    }
     const i = App.state.ctrades.findIndex((t) => t.id === trade.id);
     if (i < 0) return false;
     App.state.ctrades[i] = next;
@@ -520,7 +542,7 @@
         </div>
         <div class="outcome-legend">
           <div><span class="dot win"></span>Win<b>${fmt.pct(s.winPct)}</b><small>${fmt.int(s.wins)} trades</small></div>
-          <div><span class="dot be"></span>Breakeven<b>${fmt.pct(s.bePct)}</b><small>${fmt.int(s.bes)} · ±${fmt.num(st.cryptoBePct, 2)}% move</small></div>
+          <div><span class="dot be"></span>Breakeven<b>${fmt.pct(s.bePct)}</b><small>${fmt.int(s.bes)} · net ±${st.cryptoBeMode === 'r' ? fmt.num(st.cryptoBeR, 2) + 'R' : money(st.cryptoBeUsd, cur, { d: 2 })}</small></div>
           <div><span class="dot loss"></span>Loss<b>${fmt.pct(s.lossPct)}</b><small>${fmt.int(s.losses)} trades</small></div>
         </div>
       </section>

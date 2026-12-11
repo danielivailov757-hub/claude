@@ -921,6 +921,24 @@ li.price-line { list-style: none; margin: -2px 4px 10px; }
 .check.rich input { margin-top: 2px; }
 .check.rich b { display: block; font-weight: 600; }
 .check.rich small { display: block; margin-top: 2px; font-size: 12.5px; font-weight: 400; line-height: 1.45; }
+.field.dim { opacity: 0.45; }
+/* Crypto form: P&L source, Advanced, breakdown, size */
+.pnl-seg button { white-space: normal; line-height: 1.2; min-height: 48px; padding: 4px 8px; }
+.size-input { margin-top: 8px; }
+.size-input em { font-size: 12px; }
+details.adv { margin-top: var(--gap); border-top: 1px solid var(--line); }
+details.adv > summary { display: flex; align-items: center; gap: 8px; min-height: 48px; cursor: pointer; list-style: none; }
+details.adv > summary::-webkit-details-marker { display: none; }
+.adv-title { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--text-2); }
+.adv-sum { flex: 1; min-width: 0; text-align: right; font-size: 13px; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+details.adv .chev { width: 18px; height: 18px; flex: none; color: var(--text-2); transition: transform var(--ease); }
+details.adv[open] .chev { transform: rotate(180deg); }
+.adv-body { padding-bottom: 4px; }
+.breakdown { margin: 10px 0 0; font-size: 13px; line-height: 1.55; color: var(--text-2); font-variant-numeric: tabular-nums; }
+.breakdown b { font-weight: 600; color: var(--text); white-space: nowrap; }
+.breakdown b.pos { color: var(--win); }
+.breakdown b.neg { color: var(--loss); }
+.breakdown b.flat { color: var(--be); }
 .fee-grid { display: grid; grid-template-columns: minmax(72px, auto) 1fr 1fr; gap: 8px; align-items: center; }
 .fee-grid b { font-weight: 600; font-size: 14px; }
 .fee-grid small { font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; }
