@@ -58,10 +58,16 @@
           <label class="field"><span>Default leverage</span><input data-k="cryptoLeverage" data-type="num" inputmode="decimal"></label>
           ${pct('Risk per trade %', 'cryptoRiskPct')}
           ${pct('Maint. margin %', 'cryptoMmr')}
-          ${pct('Breakeven band ± %', 'cryptoBePct')}
+        </div>
+        <div><span class="field-label">Breakeven band on net P&amp;L</span>
+          <div class="seg small" id="seg-be"><button type="button" data-v="usd">± USDT</button><button type="button" data-v="r">± R</button></div></div>
+        <div class="grid2">
+          <label class="field" id="be-usd"><span>Band ± USDT</span><input data-k="cryptoBeUsd" data-type="num" inputmode="decimal"></label>
+          <label class="field" id="be-r"><span>Band ± R</span><input data-k="cryptoBeR" data-type="num" inputmode="decimal"></label>
         </div>
         <label class="check rich"><input type="checkbox" data-k="livePrices"><span><b>Live prices</b><small>Read-only public prices from Binance (CoinGecko as fallback) for open positions. Only the pair symbol is sent — no account, balance, cookies or keys.</small></span></label>
-        <p class="section-note">Fees default to ${T.DEFAULTS.fees.perp.maker}% / ${T.DEFAULTS.fees.perp.taker}% (perps) and ${T.DEFAULTS.fees.spot.maker}% (spot) — set your VIP tier’s rates. The maintenance margin is used for the approximate isolated liquidation price. A trade within ± the band (price move %) is BREAKEVEN.</p>
+        <p class="section-note">Fees default to ${T.DEFAULTS.fees.perp.maker}% / ${T.DEFAULTS.fees.perp.taker}% (perps) and ${T.DEFAULTS.fees.spot.maker}% (spot) — set your VIP tier’s rates. The maintenance margin is used for the approximate isolated liquidation price.</p>
+        <p class="section-note">WIN / LOSS follows the final net P&amp;L after fees and funding: within ± the band it is BREAKEVEN (default ± ${T.DEFAULTS.beUsd} USDT). In ± R mode the band is a share of the trade’s risk; trades without a stop use the USDT band.</p>
         <p class="section-note">This app never asks for seed phrases, private keys or API keys and won’t save text that looks like one. Import trades from CSV exports instead.</p>
       </section>`;
   }
@@ -107,7 +113,7 @@
           <label class="field"><span>BE analysis target pts</span><input data-k="mfeTarget" data-type="num" inputmode="decimal"></label>
         </div>
         <label class="field"><span>Account size for drawdown %</span><input data-k="accountSize" data-type="num" inputmode="decimal"></label>
-        <p class="section-note">A trade within ± the band is BREAKEVEN. The BE analysis checks which trades reached the target (via MFE) before being stopped at BE. The account size is used for “All accounts”; a single account uses its own size.</p>
+        <p class="section-note">A trade whose net result after commissions is within ± the band (points per contract) is BREAKEVEN; above it is a WIN, below it a LOSS. The BE analysis checks which trades reached the target (via MFE) before being stopped at BE. The account size is used for “All accounts”; a single account uses its own size.</p>
       </section>
 
       ${cryptoCard()}
@@ -221,7 +227,18 @@
     });
 
     /* Defaults */
-    const cryptoLimits = { cryptoLeverage: [1, T.MAX_LEVERAGE, T.DEFAULTS.leverage], cryptoRiskPct: [0, 100, T.DEFAULTS.riskPct], cryptoMmr: [0, 50, T.DEFAULTS.mmr], cryptoBePct: [0, 100, T.DEFAULTS.bePct] };
+    const cryptoLimits = { cryptoLeverage: [1, T.MAX_LEVERAGE, T.DEFAULTS.leverage], cryptoRiskPct: [0, 100, T.DEFAULTS.riskPct], cryptoMmr: [0, 50, T.DEFAULTS.mmr], cryptoBeUsd: [0, 1e9, T.DEFAULTS.beUsd], cryptoBeR: [0, 10, T.DEFAULTS.beR] };
+    const paintBe = () => {
+      App.$('#be-usd', el).classList.toggle('dim', st.cryptoBeMode === 'r');
+      App.$('#be-r', el).classList.toggle('dim', st.cryptoBeMode !== 'r');
+    };
+    App.seg(el, '#seg-be', st.cryptoBeMode, (v) => {
+      st.cryptoBeMode = v;
+      App.saveSettings();
+      paintBe();
+      App.toast(v === 'r' ? 'Breakeven band: ± R of the risk' : 'Breakeven band: ± USDT');
+    });
+    paintBe();
     App.bind(el, st, (k, v) => {
       if (k === 'beThreshold' && (v == null || v < 0)) st.beThreshold = 0;
       if (k.indexOf('cryptoFees.') === 0 && (v == null || v < 0)) {

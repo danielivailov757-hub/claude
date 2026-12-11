@@ -92,6 +92,192 @@ test('isolated liquidation price for longs and shorts', () => {
 });
 
 /* ------------------------------------------------------------------ */
+/* Audit: the outcome follows FINAL net P&L; long and short mirror     */
+/* ------------------------------------------------------------------ */
+
+const TAKER = { entry: 'taker', exit: 'taker', entryPct: 0.055, exitPct: 0.055 };
+const at = '2026-12-01T10:00';
+
+test('case 1: long 100 → 105, 1,000 USDT position at 5x, taker both sides → net +48.87, WIN', () => {
+  const qty = T.qtyFromSize('quote', 1000, 100, 5, 'perp');
+  close(qty, 10);
+  const t = T.computeCryptoTrade({ pair: 'SOLUSDT', market: 'perp', side: 'long', leverage: 5, datetime: at, entry: 100, exit: 105, qty, feeSpec: TAKER, funding: 0 });
+  close(t.notional, 1000);
+  close(t.margin, 200); // 1,000 ÷ 5
+  close(t.grossUsd, 50); // (105 − 100) × 10
+  close(t.fees, 1.1275); // 1,000 × 0.055% + 1,050 × 0.055% = 0.55 + 0.5775
+  close(t.netUsd, 48.8725);
+  close(Math.round(t.netUsd * 100) / 100, 48.87);
+  close(t.roe, 48.8725 / 200); // +24.4% on margin
+  close(t.movePct, 0.05);
+  close(t.liq, 80.5); // 100 × (1 − 1/5 + 0.5%)
+  assert.equal(t.pnlSource, 'prices');
+  assert.equal(t.outcome, 'WIN');
+});
+
+test('case 2: the same trade as a short → gross −50, net −51.13, LOSS', () => {
+  const t = T.computeCryptoTrade({ pair: 'SOLUSDT', market: 'perp', side: 'short', leverage: 5, datetime: at, entry: 100, exit: 105, qty: 10, feeSpec: TAKER, funding: 0 });
+  close(t.grossUsd, -50); // −1 × (105 − 100) × 10
+  close(t.fees, 1.1275); // fees are a cost on both sides of a short too
+  close(t.netUsd, -51.1275);
+  close(Math.round(t.netUsd * 100) / 100, -51.13);
+  close(t.roe, -51.1275 / 200);
+  close(t.movePct, -0.05);
+  close(t.liq, 119.5); // 100 × (1 + 1/5 − 0.5%)
+  assert.equal(t.outcome, 'LOSS');
+});
+
+test('case 3: +5.24% move with 109 funding paid → net −31.77, LOSS (not WIN)', () => {
+  // 1,506 USDT long. A 5.241% move (shown as +5.24%) is +78.93 gross;
+  // − 1.70 fees − 109 funding paid = −31.77. The price went up, the account went down.
+  const t = T.computeCryptoTrade({ pair: 'ETHUSDT', market: 'perp', side: 'long', leverage: 10, datetime: at, entry: 100, exit: 105.241, qty: 15.06, fees: 1.7, funding: 109 });
+  close(t.notional, 1506);
+  assert.equal((t.movePct * 100).toFixed(2), '5.24');
+  close(t.grossUsd, 78.92946);
+  close(t.netUsd, -31.77, 0.005);
+  assert.equal(t.outcome, 'LOSS');
+  assert.ok(t.r == null, 'no stop, no R');
+  assert.ok(T.fundingLooksWrong(t), '109 of funding on a 1,506 position is far above 1%');
+  // Rounded to exactly +5.24% the net is −31.79: still a LOSS.
+  const r = T.computeCryptoTrade({ pair: 'ETHUSDT', market: 'perp', side: 'long', leverage: 10, datetime: at, entry: 100, exit: 105.24, qty: 15.06, fees: 1.7, funding: 109 });
+  close(r.netUsd, -31.7856);
+  assert.equal(r.outcome, 'LOSS');
+});
+
+test('case 4: P&L entered from the exchange is the truth (+109, fees 1.70)', () => {
+  const base = { pair: 'ETHUSDT', market: 'perp', side: 'long', leverage: 10, datetime: at, entry: 100, exit: 105.24, qty: 15.06, pnlMode: 'exchange', pnl: 109, fees: 1.7, funding: 0 };
+  const t = T.computeCryptoTrade(base);
+  assert.equal(t.pnlSource, 'exchange');
+  close(t.netUsd, 109); // the exchange's realized P&L already includes the fees
+  close(t.fees, 1.7);
+  close(t.grossUsd, 110.7); // gross − fees − funding = net
+  assert.equal(t.open, false);
+  assert.equal(t.outcome, 'WIN');
+  // "Fees not included" ticked: the fees come off the exchange number.
+  const ex = T.computeCryptoTrade(Object.assign({}, base, { pnlExFees: true }));
+  close(ex.netUsd, 107.3);
+  assert.equal(ex.outcome, 'WIN');
+  // Prices are optional in this mode; the trade is closed as soon as the P&L is there.
+  const bare = { pair: 'ETHUSDT', market: 'perp', side: 'long', leverage: 10, datetime: at, pnlMode: 'exchange', pnl: 109, fees: 1.7 };
+  const b = T.computeCryptoTrade(bare);
+  assert.equal(b.open, false);
+  close(b.netUsd, 109);
+  assert.deepEqual(T.validateTrade(bare), []);
+  assert.ok(T.validateTrade(Object.assign({}, bare, { pnl: null })).some((e) => /realized P&L/.test(e)));
+  // A loss reported by the exchange is a LOSS whatever the prices say.
+  assert.equal(T.computeCryptoTrade(Object.assign({}, base, { pnl: -12 })).outcome, 'LOSS');
+});
+
+test('outcome uses a ± USDT or ± R breakeven band on the net P&L', () => {
+  assert.equal(T.DEFAULTS.beUsd, 0.5);
+  assert.equal(T.DEFAULTS.beR, 0.05);
+  assert.equal(T.outcomeOf(0.5, null), 'BE'); // the band is inclusive
+  assert.equal(T.outcomeOf(-0.5, null), 'BE');
+  assert.equal(T.outcomeOf(0.51, null), 'WIN');
+  assert.equal(T.outcomeOf(-0.51, null), 'LOSS');
+  assert.equal(T.outcomeOf(null, null), null);
+  assert.equal(T.outcomeOf(3, null, { beUsd: 5 }), 'BE');
+  // R mode: ± 0.05R of a 100 USDT risk = ± 5 USDT.
+  assert.equal(T.outcomeOf(4.9, 100, { beMode: 'r' }), 'BE');
+  assert.equal(T.outcomeOf(5.1, 100, { beMode: 'r' }), 'WIN');
+  assert.equal(T.outcomeOf(-6, 100, { beMode: 'r', beR: 0.05 }), 'LOSS');
+  assert.equal(T.outcomeOf(0.4, null, { beMode: 'r' }), 'BE', 'no stop: falls back to the USDT band');
+  // A price move up that fees turn into a loss is a LOSS.
+  const t = T.computeCryptoTrade({ pair: 'BTCUSDT', market: 'spot', side: 'long', datetime: at, entry: 100, exit: 100.3, qty: 10, fees: 5 });
+  assert.ok(t.movePct > 0);
+  close(t.netUsd, -2);
+  assert.equal(t.outcome, 'LOSS');
+  // computeCryptoTrade passes the band through.
+  const w = T.computeCryptoTrade({ pair: 'BTCUSDT', market: 'perp', side: 'long', leverage: 2, datetime: at, entry: 100, exit: 110, stop: 95, qty: 1, fees: 1 });
+  close(w.r, 2); // price R: 10 ÷ 5
+  close(w.netR, 1.8); // (10 − 1) ÷ 5
+  assert.equal(T.computeCryptoTrade(w, { beMode: 'r', beR: 2 }).outcome, 'BE');
+  assert.equal(T.computeCryptoTrade(w, { beUsd: 10 }).outcome, 'BE');
+});
+
+test('shorts mirror longs: gross, R, ROE and liquidation signs', () => {
+  const common = { pair: 'ETHUSDT', market: 'perp', leverage: 20, datetime: at, entry: 2000, exit: 1900, qty: 1, feeSpec: TAKER, funding: -2 };
+  const L = T.computeCryptoTrade(Object.assign({ side: 'long', stop: 1950, tp: 2200 }, common));
+  const Sh = T.computeCryptoTrade(Object.assign({ side: 'short', stop: 2050, tp: 1800 }, common));
+  close(L.grossUsd, -100);
+  close(Sh.grossUsd, 100);
+  close(L.fees, 2.145); // 2,000 × 0.055% + 1,900 × 0.055%, the same for both sides
+  close(Sh.fees, 2.145);
+  // Funding −2 means received: it adds to net for a long and a short alike.
+  close(L.netUsd, -100 - 2.145 + 2);
+  close(Sh.netUsd, 100 - 2.145 + 2);
+  close(L.margin, 100);
+  close(L.roe, L.netUsd / 100);
+  close(Sh.roe, Sh.netUsd / 100);
+  close(L.r, -2);
+  close(Sh.r, 2);
+  close(L.netR, L.netUsd / 50);
+  close(Sh.netR, Sh.netUsd / 50);
+  close(L.plannedR, 4); // (2,200 − 2,000) ÷ 50
+  close(Sh.plannedR, 4); // (2,000 − 1,800) ÷ 50
+  close(L.liq, 1910); // below entry for a long
+  close(Sh.liq, 2090); // above entry for a short
+  close(L.movePct, -0.05);
+  close(Sh.movePct, 0.05);
+  assert.equal(L.outcome, 'LOSS');
+  assert.equal(Sh.outcome, 'WIN');
+  // Funding paid is a cost for a short too.
+  const paid = T.computeCryptoTrade(Object.assign({}, Sh, { funding: 3 }));
+  close(paid.netUsd, 100 - 2.145 - 3);
+  // % of the account is net ÷ balance, with the sign of the net.
+  close(L.netUsd / 1000, -0.100145);
+});
+
+test('size as quantity, position value or margin', () => {
+  close(T.qtyFromSize('coin', 0.1, 50000, 10, 'perp'), 0.1);
+  close(T.qtyFromSize('quote', 5000, 50000, 10, 'perp'), 0.1);
+  close(T.qtyFromSize('margin', 500, 50000, 10, 'perp'), 0.1); // 500 × 10 ÷ 50,000
+  close(T.qtyFromSize('margin', 500, 50000, 10, 'spot'), 0.01); // spot has no leverage: margin = value
+  assert.equal(T.qtyFromSize('quote', 5000, null, 10, 'perp'), null);
+  assert.equal(T.qtyFromSize('coin', 0, 1, 1, 'perp'), null);
+  const v = T.sizeViews(0.1, 50000, 10, 'perp');
+  close(v.qty, 0.1);
+  close(v.value, 5000);
+  close(v.margin, 500);
+  assert.equal(T.sizeViews(0.1, null, 10, 'perp').value, null);
+});
+
+test('funding above 1% of the position value is flagged', () => {
+  const base = { pair: 'BTCUSDT', market: 'perp', side: 'long', leverage: 5, datetime: at, entry: 100, exit: 101, qty: 10 };
+  assert.equal(T.fundingLooksWrong(T.computeCryptoTrade(Object.assign({ funding: 10 }, base))), false); // exactly 1%
+  assert.equal(T.fundingLooksWrong(T.computeCryptoTrade(Object.assign({ funding: 10.01 }, base))), true);
+  assert.equal(T.fundingLooksWrong(T.computeCryptoTrade(Object.assign({ funding: -15 }, base))), true);
+  assert.equal(T.fundingLooksWrong(T.computeCryptoTrade(Object.assign({ funding: 0.4 }, base))), false);
+  assert.equal(T.fundingLooksWrong(T.computeCryptoTrade(Object.assign({ funding: 50 }, base, { market: 'spot' }))), false);
+});
+
+test('editing a saved trade recomputes its P&L, the balance and the stats', () => {
+  const acc = A.makeAccount({ id: 'x', name: 'X', type: 'crypto', startBalance: 1000 });
+  const trades = [
+    { id: 'e1', accountId: 'x', pair: 'BTCUSDT', market: 'perp', side: 'long', leverage: 5, datetime: '2026-12-01T10:00', entry: 100, exit: 105, qty: 10, fees: 1 },
+    { id: 'e2', accountId: 'x', pair: 'ETHUSDT', market: 'perp', side: 'short', leverage: 5, datetime: '2026-12-02T10:00', entry: 50, exit: 49, qty: 10, fees: 0.5 },
+  ];
+  const before = T.computeCryptoTrades(trades);
+  close(T.ledger(acc, before).netPnl, 49 + 9.5);
+  assert.equal(T.cryptoStats(before).wins, 2);
+  // Edit e1: the exit becomes 95 and 2 of funding was paid.
+  const edited = trades.map((t) => (t.id === 'e1' ? Object.assign({}, t, { exit: 95, funding: 2 }) : t));
+  const after = T.computeCryptoTrades(edited);
+  const e1 = after.find((t) => t.id === 'e1');
+  close(e1.netUsd, -50 - 1 - 2);
+  assert.equal(e1.outcome, 'LOSS');
+  const l = T.ledger(acc, after);
+  close(l.netPnl, -53 + 9.5);
+  close(l.balance, 1000 - 43.5);
+  const s = T.cryptoStats(after);
+  assert.equal(s.wins, 1);
+  assert.equal(s.losses, 1);
+  // Switching the edited trade to the exchange's P&L replaces the price math.
+  const fromEx = T.computeCryptoTrades(edited.map((t) => (t.id === 'e1' ? Object.assign({}, t, { pnlMode: 'exchange', pnl: 20 }) : t)));
+  close(T.ledger(acc, fromEx).netPnl, 20 + 9.5);
+});
+
+/* ------------------------------------------------------------------ */
 /* Position size calculator                                            */
 /* ------------------------------------------------------------------ */
 

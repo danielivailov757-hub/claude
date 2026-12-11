@@ -41,12 +41,16 @@
     csvMappings: {},
     csvDefaults: {},
     csvFormat: 'tradovate',
-    // Crypto: fee rates in % of notional per side, maintenance margin %, breakeven band in % move.
+    // Crypto: fee rates in % of notional per side, maintenance margin %, breakeven band on net P&L
+    // (± USDT, or ± R of the risk when cryptoBeMode is 'r').
     cryptoFees: JSON.parse(JSON.stringify(T.DEFAULTS.fees)),
     cryptoFeeEntry: 'taker',
     cryptoFeeExit: 'taker',
     cryptoMmr: T.DEFAULTS.mmr,
-    cryptoBePct: T.DEFAULTS.bePct,
+    cryptoBeMode: T.DEFAULTS.beMode,
+    cryptoBeUsd: T.DEFAULTS.beUsd,
+    cryptoBeR: T.DEFAULTS.beR,
+    cryptoPnlMode: 'calc',
     cryptoLeverage: T.DEFAULTS.leverage,
     cryptoRiskPct: T.DEFAULTS.riskPct,
     cryptoMarket: 'perp',
@@ -95,6 +99,8 @@
       perp: Object.assign({}, T.DEFAULTS.fees.perp, fees.perp || {}),
     };
     if (!out.instruments[out.defaultInstrument]) out.defaultInstrument = Object.keys(out.instruments)[0];
+    if (!T.BE_MODES.includes(out.cryptoBeMode)) out.cryptoBeMode = T.DEFAULTS.beMode;
+    delete out.cryptoBePct; // the old band on the price move % (outcomes now follow net P&L)
     return out;
   }
 
@@ -165,7 +171,10 @@
     return computedCache;
   };
   /** Options for TradeCrypto.computeCryptoTrades from Settings. */
-  App.cryptoOpts = () => ({ bePct: App.state.settings.cryptoBePct, mmr: App.state.settings.cryptoMmr });
+  App.cryptoOpts = () => {
+    const st = App.state.settings;
+    return { beMode: st.cryptoBeMode, beUsd: st.cryptoBeUsd, beR: st.cryptoBeR, mmr: st.cryptoMmr };
+  };
   /** Every crypto trade, computed (open positions included), sorted by close time. */
   App.ccomputed = function () {
     if (!ccomputedCache) ccomputedCache = T.computeCryptoTrades(App.state.ctrades, App.cryptoOpts());
