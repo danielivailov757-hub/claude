@@ -3,20 +3,26 @@
   'use strict';
   const S = window.TradeStats;
   const A = window.TradeAccounts;
+  const T = window.TradeCrypto;
   const App = (window.App = window.App || {});
   App.views = {};
 
   /*
-   * Storage layout, schema 2 ('ta.schema' = "2"):
-   *   ta.accounts.v2  [account]           ta.trades.v2  [trade + accountId]
+   * Storage layout, schema 3 ('ta.schema' = "3"):
+   *   ta.accounts.v2  [account]           ta.trades.v2  [futures trade + accountId]
+   *   ta.ctrades.v3   [crypto trade + accountId]        ta.prices.v1 (last live prices)
    *   ta.settings.v1  ta.filters.v1       ta.prop.v1    ta.view.v1 (selected account)
+   * Schema 2 -> 3 only adds ta.ctrades.v3: the accounts and futures trades are not rewritten.
    * Schema 1 kept trades in 'ta.trades.v1'. That key is left untouched after the
    * migration, as a copy of the data from before accounts existed.
+   * Nothing here ever holds a seed phrase, private key or API secret.
    */
   const KEYS = {
     schema: 'ta.schema',
     accounts: 'ta.accounts.v2',
     trades: 'ta.trades.v2',
+    ctrades: 'ta.ctrades.v3',
+    prices: 'ta.prices.v1',
     settings: 'ta.settings.v1',
     filters: 'ta.filters.v1',
     prop: 'ta.prop.v1',
@@ -35,11 +41,28 @@
     csvMappings: {},
     csvDefaults: {},
     csvFormat: 'tradovate',
+    // Crypto: fee rates in % of notional per side, maintenance margin %, breakeven band in % move.
+    cryptoFees: JSON.parse(JSON.stringify(T.DEFAULTS.fees)),
+    cryptoFeeEntry: 'taker',
+    cryptoFeeExit: 'taker',
+    cryptoMmr: T.DEFAULTS.mmr,
+    cryptoBePct: T.DEFAULTS.bePct,
+    cryptoLeverage: T.DEFAULTS.leverage,
+    cryptoRiskPct: T.DEFAULTS.riskPct,
+    cryptoMarket: 'perp',
+    cryptoPair: 'BTCUSDT',
+    livePrices: true,
+    cryptoCsvFormat: 'bybitClosed',
+    cryptoCsvMappings: {},
+    cryptoCsvDefaults: {},
   };
 
-  const DEFAULT_FILTERS = { range: 'all', from: '', to: '', instrument: 'all', setup: 'all', side: 'all' };
-  /** account: 'all' or an account id. lastAccount: where the last trade was added. */
-  const DEFAULT_VIEW = { account: A.ALL, includeSample: false, lastAccount: null };
+  const DEFAULT_FILTERS = { range: 'all', from: '', to: '', instrument: 'all', pair: 'all', setup: 'all', side: 'all' };
+  /**
+   * account: 'all' or an account id. lastAccount: where the last trade was added.
+   * combineCurrencies: in "All accounts", add futures (USD) and crypto (USDT) together as USDT = USD.
+   */
+  const DEFAULT_VIEW = { account: A.ALL, includeSample: false, lastAccount: null, combineCurrencies: false };
 
   function load(key, fallback) {
     try {
@@ -64,13 +87,21 @@
     if (!Array.isArray(out.setups)) out.setups = DEFAULT_SETTINGS.setups.slice();
     out.csvMappings = out.csvMappings || {};
     out.csvDefaults = out.csvDefaults || {};
+    out.cryptoCsvMappings = out.cryptoCsvMappings || {};
+    out.cryptoCsvDefaults = out.cryptoCsvDefaults || {};
+    const fees = (s && s.cryptoFees) || {};
+    out.cryptoFees = {
+      spot: Object.assign({}, T.DEFAULTS.fees.spot, fees.spot || {}),
+      perp: Object.assign({}, T.DEFAULTS.fees.perp, fees.perp || {}),
+    };
     if (!out.instruments[out.defaultInstrument]) out.defaultInstrument = Object.keys(out.instruments)[0];
     return out;
   }
 
   /**
-   * Load accounts + trades, upgrading older data first (see TradeAccounts.migrate).
+   * Load accounts + trades, upgrading older data first (see TradeAccounts.migrateStorage).
    * Schema 1 → 2: every trade goes into "Main", sample-generator trades into "Sample".
+   * Schema 2 → 3: adds the (empty) crypto trade list. Accounts and trades are not rewritten.
    */
   function loadData(settings) {
     let schema = 0;
@@ -79,21 +110,27 @@
     } catch (e) {
       /* storage blocked: start empty */
     }
-    if (schema >= A.SCHEMA_VERSION) {
-      const m = A.migrate({ schemaVersion: schema, accounts: load(KEYS.accounts, null), trades: load(KEYS.trades, []), settings }, { uid: App.uid });
-      if (m.report.main || m.report.sample) save(KEYS.trades, m.trades) && save(KEYS.accounts, m.accounts);
-      return { accounts: m.accounts, trades: m.trades, migrated: null };
-    }
-    const legacy = load(LEGACY_TRADES, []);
-    const m = A.migrate({ schemaVersion: 1, trades: Array.isArray(legacy) ? legacy : [], settings }, { uid: App.uid });
-    if (save(KEYS.trades, m.trades) && save(KEYS.accounts, m.accounts)) {
+    const legacy = schema >= 2 ? null : load(LEGACY_TRADES, []);
+    const m = A.migrateStorage(
+      schema >= 2
+        ? { schema, accounts: load(KEYS.accounts, null), trades: load(KEYS.trades, []), ctrades: load(KEYS.ctrades, []), settings }
+        : { schema: 1, trades: Array.isArray(legacy) ? legacy : [], settings },
+      { uid: App.uid }
+    );
+    let ok = true;
+    // Write only what changed: the v1 -> v2 step, trades re-homed from a deleted account,
+    // or crypto trades re-homed. Upgrading 2 -> 3 writes just the new crypto list.
+    if (schema < 2 || m.report.main || m.report.sample) ok = save(KEYS.trades, m.trades) && save(KEYS.accounts, m.accounts) && ok;
+    else if (m.report.rehomed) ok = save(KEYS.accounts, m.accounts) && ok;
+    if (schema < 3 || m.report.rehomed) ok = save(KEYS.ctrades, m.ctrades) && ok;
+    if (ok && schema < A.STORAGE_SCHEMA) {
       try {
-        localStorage.setItem(KEYS.schema, String(A.SCHEMA_VERSION));
+        localStorage.setItem(KEYS.schema, String(A.STORAGE_SCHEMA));
       } catch (e) {
         /* tried again on the next start */
       }
     }
-    return { accounts: m.accounts, trades: m.trades, migrated: m.trades.length ? m.report : null };
+    return { accounts: m.accounts, trades: m.trades, ctrades: m.ctrades, migrated: schema < 2 && m.trades.length ? m.report : null };
   }
 
   App.uid = function () {
@@ -105,6 +142,7 @@
   App.state = {
     accounts: boot.accounts,
     trades: boot.trades,
+    ctrades: boot.ctrades,
     settings: bootSettings,
     filters: Object.assign({}, DEFAULT_FILTERS, load(KEYS.filters, {})),
     prop: load(KEYS.prop, null),
@@ -114,20 +152,38 @@
   App.migrated = boot.migrated;
   App.DEFAULT_FILTERS = DEFAULT_FILTERS;
   App.mergeSettings = mergeSettings;
+  App.KEYS = KEYS;
+  App.load = load;
+  App.save = save;
 
   let computedCache = null;
   let totalsCache = null;
+  let ccomputedCache = null;
+  let ctotalsCache = null;
   App.computed = function () {
     if (!computedCache) computedCache = S.computeTrades(App.state.trades, App.state.settings);
     return computedCache;
   };
+  /** Options for TradeCrypto.computeCryptoTrades from Settings. */
+  App.cryptoOpts = () => ({ bePct: App.state.settings.cryptoBePct, mmr: App.state.settings.cryptoMmr });
+  /** Every crypto trade, computed (open positions included), sorted by close time. */
+  App.ccomputed = function () {
+    if (!ccomputedCache) ccomputedCache = T.computeCryptoTrades(App.state.ctrades, App.cryptoOpts());
+    return ccomputedCache;
+  };
   App.invalidate = function () {
     computedCache = null;
     totalsCache = null;
+    ccomputedCache = null;
+    ctotalsCache = null;
   };
   App.saveTrades = function () {
     App.invalidate();
     return save(KEYS.trades, App.state.trades);
+  };
+  App.saveCTrades = function () {
+    App.invalidate();
+    return save(KEYS.ctrades, App.state.ctrades);
   };
   App.saveAccounts = function () {
     App.invalidate();
@@ -165,6 +221,13 @@
   /** Accounts you can add or import into (archived ones are hidden unless `keep` is one of them). */
   App.activeAccounts = (keep) => App.state.accounts.filter((a) => !a.archived || a.id === keep);
   App.isSampleId = (id) => A.isSampleAccount(App.account(id));
+  App.isCrypto = (acc) => A.isCryptoAccount(typeof acc === 'string' ? App.account(acc) : acc);
+  /** True when the selected account is a crypto account. */
+  App.cryptoMode = () => App.isCrypto(App.currentAccount());
+  App.cryptoAccounts = (all) => App.state.accounts.filter((a) => A.isCryptoAccount(a) && (all || !a.archived));
+  /** Trades of an account, from the right list for its type. */
+  App.tradesOf = (id) => (App.isCrypto(id) ? App.state.ctrades : App.state.trades).filter((t) => t.accountId === id);
+  App.currency = (acc) => (acc && acc.currency) || 'USDT';
 
   function fixView() {
     const v = App.state.view;
@@ -178,16 +241,61 @@
     App.saveView();
     // A new trade follows the switcher again.
     if (App.addDraft) App.addDraft.accountPicked = false;
+    if (App.cryptoDraft) App.cryptoDraft.accountPicked = false;
+  };
+
+  /** Crypto accounts in "All accounts" that have anything to show (trades or cash flow). */
+  function cryptoWithData() {
+    const ids = new Set(App.state.ctrades.map((t) => t.accountId));
+    return App.scopeCryptoAccounts().filter((a) => ids.has(a.id) || (a.cashflow || []).length || a.startBalance > 0);
+  }
+  /** "All accounts" has both futures trades and crypto data, so it shows a Futures | Crypto switch. */
+  App.bothFamilies = () => App.scoped().length > 0 && cryptoWithData().length > 0;
+  /**
+   * Which kind of trades the scoped screens show: the selected account's kind; in
+   * "All accounts" the Futures | Crypto switch (futures unless there is only crypto).
+   */
+  App.family = function () {
+    const acc = App.currentAccount();
+    if (acc) return A.isCryptoAccount(acc) ? 'crypto' : 'futures';
+    const hasF = App.scoped().length > 0;
+    const hasC = cryptoWithData().length > 0;
+    const want = App.state.view.allFamily;
+    if (want === 'crypto' && hasC) return 'crypto';
+    if (want === 'futures' && hasF) return 'futures';
+    return !hasF && hasC ? 'crypto' : 'futures';
   };
 
   /** Trades (computed) in the selected account, or in "All accounts" (samples only when included). */
   App.scoped = function () {
     return A.scopeTrades(App.computed(), App.state.accounts, App.state.view);
   };
-  /** { [accountId]: { n, net } } for every account. */
+  /** Crypto trades (computed) in the selected account, or in "All accounts". */
+  App.cscoped = function () {
+    return A.scopeTrades(App.ccomputed(), App.state.accounts, App.state.view);
+  };
+  /** { [accountId]: { n, net } } for every account (crypto: closed trades, net of fees and funding). */
   App.totals = function () {
-    if (!totalsCache) totalsCache = A.accountTotals(App.computed());
+    if (!totalsCache) {
+      totalsCache = A.accountTotals(App.computed());
+      for (const a of App.state.accounts) {
+        if (!A.isCryptoAccount(a)) continue;
+        const own = App.ccomputed().filter((t) => t.accountId === a.id);
+        const l = T.ledger(a, own);
+        totalsCache[a.id] = { n: own.length, net: l.netPnl, balance: l.balance, open: l.open };
+      }
+    }
     return totalsCache;
+  };
+  /** Ledger (balance, cash flow, P&L) of crypto accounts: one account, or every one in the selection. */
+  App.cledger = function (accounts) {
+    const list = accounts || App.scopeCryptoAccounts();
+    const ids = new Set(list.map((a) => a.id));
+    return T.ledger(list, App.ccomputed().filter((t) => ids.has(t.accountId)));
+  };
+  /** Crypto accounts behind the current selection. */
+  App.scopeCryptoAccounts = function () {
+    return A.scopeAccounts(App.state.accounts, App.state.view).filter(A.isCryptoAccount);
   };
   App.sampleTradeCount = function () {
     const t = App.totals();
@@ -210,13 +318,19 @@
    * accounts (CSV imports are real fills).
    */
   App.defaultAddAccount = function (opts) {
-    const ok = (a) => a && !a.archived;
+    opts = opts || {};
+    // opts.crypto: true = crypto accounts only, false = futures accounts only, undefined = either.
+    const fam = (a) => opts.crypto == null || A.isCryptoAccount(a) === !!opts.crypto;
+    const ok = (a) => a && !a.archived && fam(a);
     const cur = App.currentAccount();
-    if (ok(cur) && !(opts && opts.real && A.isSampleAccount(cur))) return cur.id;
+    if (ok(cur) && !(opts.real && A.isSampleAccount(cur))) return cur.id;
     const last = App.account(App.state.view.lastAccount);
     if (ok(last) && !A.isSampleAccount(last)) return last.id;
     const real = App.state.accounts.find((a) => ok(a) && !A.isSampleAccount(a));
-    return (real || App.state.accounts.find(ok) || App.state.accounts[0]).id;
+    const any = real || App.state.accounts.find(ok);
+    if (any) return any.id;
+    if (opts.crypto != null) return null;
+    return (App.state.accounts.find((a) => !a.archived) || App.state.accounts[0]).id;
   };
 
   /** Create an account (fields as in TradeAccounts.makeAccount) and save. Returns it. */
@@ -274,9 +388,10 @@
     ['custom', 'Custom…'],
   ];
 
-  App.resolveFilters = function (f) {
+  /** Filters as TradeStats.filterTrades wants them. crypto: the pair filter stands in for the instrument. */
+  App.resolveFilters = function (f, crypto) {
     f = f || App.state.filters;
-    const out = { instrument: f.instrument, setup: f.setup, side: f.side, from: '', to: '' };
+    const out = { instrument: crypto ? f.pair || 'all' : f.instrument, setup: f.setup, side: f.side, from: '', to: '' };
     const now = new Date();
     const back = (days) => isoDate(new Date(now.getFullYear(), now.getMonth(), now.getDate() - days + 1));
     switch (f.range) {
@@ -307,10 +422,15 @@
   App.filtered = function () {
     return S.filterTrades(App.scoped(), App.resolveFilters());
   };
+  /** Crypto trades in the selection that pass the filter bar. */
+  App.cfiltered = function () {
+    return S.filterTrades(App.cscoped(), App.resolveFilters(null, true));
+  };
 
   App.allSetups = function () {
     const set = new Set(App.state.settings.setups);
     for (const t of App.state.trades) if (t.setup) set.add(t.setup);
+    for (const t of App.state.ctrades) if (t.setup) set.add(t.setup);
     return Array.from(set);
   };
 
@@ -319,6 +439,9 @@
   const MINUS = '−';
   const nf = (d) => new Intl.NumberFormat('en-US', { minimumFractionDigits: d, maximumFractionDigits: d });
   const NF = [nf(0), nf(1), nf(2)];
+  const NFX = {};
+  /** Formatter with d decimals (crypto amounts can need more than 2). */
+  const nfd = (d) => NF[d] || NFX[d] || (NFX[d] = nf(Math.max(0, Math.min(10, d | 0))));
 
   const fmt = {
     num(v, d) {
@@ -331,7 +454,7 @@
       opts = opts || {};
       if (v == null || !Number.isFinite(v)) return v === Infinity ? '∞' : '—';
       const d = opts.d != null ? opts.d : Math.abs(v) >= 1000 ? 0 : 2;
-      const s = NF[d].format(Math.abs(v));
+      const s = nfd(d).format(Math.abs(v));
       const neg = v < 0 && Math.abs(v) >= Math.pow(10, -d) / 2;
       const sign = neg ? MINUS : opts.sign && v > 0 ? '+' : '';
       return sign + '$' + s;
@@ -380,6 +503,46 @@
       const p = S.parseLocalDateTime(dateStr + 'T00:00');
       if (!p) return dateStr;
       return S.DOW_NAMES[p.dow] + ' ' + fmt.dateTime(dateStr);
+    },
+    /** Crypto price: 2 decimals for 1,000+, more for small coins (0.00001234). */
+    price(v) {
+      if (v == null || !Number.isFinite(v)) return '—';
+      const a = Math.abs(v);
+      const d = a >= 1000 ? 2 : a >= 1 ? 4 : a >= 0.01 ? 5 : a >= 0.0001 ? 7 : 10;
+      let s = a.toFixed(d);
+      if (d > 2) s = s.replace(/0+$/, '').replace(/\.$/, '');
+      const [i, f] = s.split('.');
+      const head = NF[0].format(Number(i));
+      const minF = a >= 1 ? 2 : 0;
+      const frac = (f || '').padEnd(minF, '0');
+      return (v < 0 ? MINUS : '') + head + (frac ? '.' + frac : '');
+    },
+    /** Coin quantity: up to 8 decimals, no trailing zeros. */
+    qty(v) {
+      if (v == null || !Number.isFinite(v)) return '—';
+      const a = Math.abs(v);
+      const s = a.toFixed(a >= 1000 ? 2 : 8).replace(/0+$/, '').replace(/\.$/, '');
+      const [i, f] = s.split('.');
+      return (v < 0 ? MINUS : '') + NF[0].format(Number(i)) + (f ? '.' + f : '');
+    },
+    /** Money in an account currency: "$1,234.50" for USD, "1,234.50 USDT" otherwise. opts as usd(). */
+    money(v, cur, opts) {
+      opts = opts || {};
+      if (!cur || cur === 'USD') return fmt.usd(v, opts);
+      if (v == null || !Number.isFinite(v)) return '—';
+      const d = opts.d != null ? opts.d : Math.abs(v) >= 100000 ? 0 : 2;
+      const neg = v < 0 && Math.abs(v) >= Math.pow(10, -d) / 2;
+      const sign = neg ? MINUS : opts.sign && v > 0 ? '+' : '';
+      return sign + nfd(d).format(Math.abs(v)) + (opts.unit === false ? '' : ' ' + cur);
+    },
+    moneyCompact(v, cur) {
+      if (!cur || cur === 'USD') return fmt.usdCompact(v);
+      if (v == null || !Number.isFinite(v)) return '—';
+      const a = Math.abs(v);
+      const sign = v < 0 ? MINUS : '';
+      if (a >= 1e6) return sign + (a / 1e6).toFixed(a >= 1e7 ? 0 : 1) + 'M';
+      if (a >= 1e3) return sign + (a / 1e3).toFixed(a >= 1e4 ? 0 : 1) + 'k';
+      return sign + Math.round(a);
     },
   };
   App.fmt = fmt;
@@ -479,17 +642,23 @@
   /* ---------------- Filter bar ---------------- */
 
   App.filtersOpen = false;
-  App.filterBar = function (host, onChange, countText) {
+  /** opts.crypto: list pairs (from the crypto trades) instead of futures instruments. */
+  App.filterBar = function (host, onChange, countText, opts) {
     const f = App.state.filters;
     const st = App.state.settings;
-    const instruments = Array.from(new Set(Object.keys(st.instruments).concat(App.state.trades.map((t) => t.instrument)))).filter(Boolean);
+    const crypto = !!(opts && opts.crypto);
+    const instKey = crypto ? 'pair' : 'instrument';
+    if (crypto && !f.pair) f.pair = 'all';
+    const instruments = crypto
+      ? Array.from(new Set(App.state.ctrades.map((t) => T.parsePair(t.pair).pair))).filter(Boolean).sort()
+      : Array.from(new Set(Object.keys(st.instruments).concat(App.state.trades.map((t) => t.instrument)))).filter(Boolean);
     const setups = App.allSetups();
     const parts = [];
     if (f.range !== 'all') {
       if (f.range === 'custom') parts.push((f.from || '…') + ' → ' + (f.to || '…'));
       else parts.push((App.RANGES.find((r) => r[0] === f.range) || [, ''])[1]);
     }
-    if (f.instrument !== 'all') parts.push(f.instrument);
+    if (f[instKey] !== 'all') parts.push(f[instKey]);
     if (f.setup !== 'all') parts.push(f.setup);
     if (f.side !== 'all') parts.push(f.side === 'long' ? 'Longs' : 'Shorts');
     const summary = (parts.length ? parts.join(' · ') : 'All trades') + (countText ? ' · ' + countText : '');
@@ -500,7 +669,7 @@
         <div class="f-body">
           <div class="grid2">
             <label class="field"><span>Date range</span><select data-f="range">${App.options(App.RANGES, f.range)}</select></label>
-            <label class="field"><span>Instrument</span><select data-f="instrument">${App.options([['all', 'All']].concat(instruments), f.instrument)}</select></label>
+            <label class="field"><span>${crypto ? 'Pair' : 'Instrument'}</span><select data-f="${instKey}">${App.options([['all', 'All']].concat(instruments), f[instKey])}</select></label>
             <label class="field"><span>Setup</span><select data-f="setup">${App.options([['all', 'All']].concat(setups), f.setup)}</select></label>
             <label class="field"><span>Side</span><select data-f="side">${App.options([['all', 'Long & short'], ['long', 'Long'], ['short', 'Short']], f.side)}</select></label>
           </div>
@@ -522,7 +691,7 @@
     );
     const reset = App.$('[data-reset]', host);
     reset.addEventListener('click', () => {
-      Object.assign(f, DEFAULT_FILTERS);
+      Object.assign(f, DEFAULT_FILTERS, crypto ? { instrument: f.instrument } : { pair: f.pair });
       App.saveFilters();
       onChange();
     });
@@ -642,7 +811,7 @@
   /** Download a JSON backup of everything, or of one account (accountId). */
   App.exportJSON = function (accountId) {
     const st = App.state;
-    const data = A.exportPayload({ accounts: st.accounts, trades: st.trades, settings: st.settings, prop: st.prop }, { accountId });
+    const data = A.exportPayload({ accounts: st.accounts, trades: st.trades, ctrades: st.ctrades, settings: st.settings, prop: st.prop }, { accountId });
     const stamp = isoDate(new Date());
     const acc = accountId ? App.account(accountId) : null;
     const slug = acc ? '-' + (acc.name.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'account') : '';
@@ -658,9 +827,10 @@
    */
   App.importBackup = function (backup, mode) {
     const st = App.state;
-    const r = A.mergeBackup({ accounts: st.accounts, trades: st.trades }, backup, mode);
+    const r = A.mergeBackup({ accounts: st.accounts, trades: st.trades, ctrades: st.ctrades }, backup, mode);
     st.accounts = r.accounts;
     st.trades = r.trades;
+    st.ctrades = r.ctrades;
     if (mode === 'replace' && backup.kind !== 'account') {
       if (backup.settings) st.settings = mergeSettings(backup.settings);
       if (backup.prop) st.prop = backup.prop;
@@ -670,9 +840,29 @@
     }
     App.saveAccounts();
     App.saveTrades();
+    App.saveCTrades();
     App.saveSettings();
     App.saveProp();
     App.saveView();
     return r;
+  };
+
+  /* ---------------- Secret guard ---------------- */
+
+  /**
+   * The app never asks for seed phrases, private keys or API secrets. If one of these
+   * texts looks like one, say so and return false (the caller does not save).
+   */
+  App.guardSecrets = function (...texts) {
+    if (texts.some((t) => T.looksLikeSecret(t))) {
+      App.dialog({
+        title: 'Not saved',
+        message: T.SECRET_MESSAGE,
+        html: '<p class="modal-msg muted">Seed phrases, private keys and API secrets give full access to your funds. Keep them offline — never in a trading journal.</p>',
+        actions: [{ label: 'OK', value: true, kind: 'primary' }],
+      });
+      return false;
+    }
+    return true;
   };
 })();

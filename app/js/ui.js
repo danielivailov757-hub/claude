@@ -3,6 +3,7 @@
   'use strict';
   const App = window.App;
   const A = window.TradeAccounts;
+  const T = window.TradeCrypto;
   const fmt = App.fmt;
   const esc = App.esc;
 
@@ -141,21 +142,31 @@
   };
 
   /**
-   * Small form. fields: [{ key, label, value, type: 'text' | 'num' | 'select', options, placeholder, inputmode, required }]
-   * validate(values) → error text or ''. Resolves with { key: value } or null.
+   * Small form. fields: [{ key, label, value, type: 'text' | 'num' | 'select' | 'date' | 'datetime',
+   *   options, placeholder, inputmode, required, when: { key, in: [values] } (shown only then) }]
+   * validate(values) → error text or ''. Resolves with { key: value } or null (hidden fields are left out).
    */
   App.form = function (o) {
     const input = (f, i) => {
-      const common = `data-key="${esc(f.key)}" id="ff-${i}"${i === 0 ? ' autofocus' : ''}`;
+      const common = `data-key="${esc(f.key)}" id="ff-${i}"${i === 0 && !o.noAutofocus ? ' autofocus' : ''}`;
       if (f.type === 'select') return `<select ${common}>${App.options(f.options || [], f.value)}</select>`;
+      if (f.type === 'date' || f.type === 'datetime')
+        return `<input ${common} type="${f.type === 'date' ? 'date' : 'datetime-local'}" value="${esc(f.value == null ? '' : f.value)}">`;
       return `<input ${common} value="${esc(f.value == null ? '' : f.value)}"${f.placeholder ? ` placeholder="${esc(f.placeholder)}"` : ''} inputmode="${f.type === 'num' ? 'decimal' : f.inputmode || 'text'}" autocomplete="off" enterkeyhint="done"${f.caps ? ` autocapitalize="${f.caps}"` : ''}>`;
     };
     const html = `<form class="modal-form stack" novalidate>${o.fields
-      .map((f, i) => `<label class="field" for="ff-${i}"><span>${esc(f.label)}</span>${input(f, i)}</label>`)
-      .join('')}<p class="modal-err" role="alert" hidden></p><button type="submit" hidden></button></form>`;
+      .map((f, i) => `<label class="field" for="ff-${i}" data-field="${esc(f.key)}"><span>${esc(f.label)}</span>${input(f, i)}</label>`)
+      .join('')}${o.note ? `<p class="modal-note">${o.note}</p>` : ''}<p class="modal-err" role="alert" hidden></p><button type="submit" hidden></button></form>`;
+    const shown = (root, f) => {
+      if (!f.when) return true;
+      const el = root.querySelector(`[data-key="${f.when.key}"]`);
+      return !!el && f.when.in.includes(el.value);
+    };
+    const paintWhen = (root) => o.fields.forEach((f) => (root.querySelector(`[data-field="${f.key}"]`).hidden = !shown(root, f)));
     const collect = (root) => {
       const out = {};
       o.fields.forEach((f) => {
+        if (!shown(root, f)) return;
         const el = root.querySelector(`[data-key="${f.key}"]`);
         out[f.key] = f.type === 'num' ? App.parseNum(el.value) : el.value.trim();
       });
@@ -174,11 +185,14 @@
           e.preventDefault();
           api.root.querySelector('[data-act="0"]').click();
         });
+        paintWhen(api.root);
+        api.root.querySelectorAll('select[data-key]').forEach((el) => el.addEventListener('change', () => paintWhen(api.root)));
+        if (o.onMount) o.onMount(api);
       },
       onAction(v, api) {
         if (v !== 'ok') return null;
         const vals = collect(api.root);
-        const missing = o.fields.find((f) => f.required && (vals[f.key] == null || vals[f.key] === ''));
+        const missing = o.fields.find((f) => f.required && shown(api.root, f) && (vals[f.key] == null || vals[f.key] === ''));
         const err = missing ? `Enter ${missing.label.toLowerCase()}` : o.validate ? o.validate(vals) : '';
         if (err) {
           const p = api.root.querySelector('.modal-err');
@@ -193,42 +207,69 @@
 
   /* ---------------- Accounts in dialogs ---------------- */
 
-  const typeLine = (a) => A.TYPE_LABELS[a.type] + (a.firm ? ' · ' + a.firm : '') + (a.archived ? ' · archived' : '');
+  const typeLine = (a) =>
+    A.TYPE_LABELS[a.type] + (A.isCryptoAccount(a) ? (a.exchange ? ' · ' + a.exchange : '') + ' · ' + (a.currency || 'USDT') : a.firm ? ' · ' + a.firm : '') + (a.archived ? ' · archived' : '');
   App.accountTypeLine = typeLine;
 
-  /** Row data for an account in a pick list (count + net on the right). */
+  /** Row data for an account in a pick list (count + net on the right; crypto: balance). */
   App.accountItem = function (a, on) {
     const t = App.totals()[a.id] || { n: 0, net: 0 };
+    const crypto = A.isCryptoAccount(a);
     return {
       value: a.id,
       label: a.name,
-      sub: typeLine(a) + ' · ' + fmt.int(t.n) + ' trade' + (t.n === 1 ? '' : 's'),
+      sub: typeLine(a) + ' · ' + fmt.int(t.n) + ' trade' + (t.n === 1 ? '' : 's') + (crypto && t.n ? ' · ' + fmt.money(t.net, a.currency, { sign: true, d: 0 }) : ''),
       dot: App.accountDot(a),
-      right: t.n ? `<span class="pr-net ${App.cls(t.net)}">${fmt.usd(t.net, { sign: true, d: 0 })}</span>` : '',
+      right: crypto
+        ? `<span class="pr-net">${fmt.money(t.balance != null ? t.balance : a.startBalance || 0, a.currency, { d: 0 })}</span>`
+        : t.n
+          ? `<span class="pr-net ${App.cls(t.net)}">${fmt.usd(t.net, { sign: true, d: 0 })}</span>`
+          : '',
       on,
     };
   };
 
-  /** Ask for a new account's name and type; creates it. Resolves with the account or null. */
+  /**
+   * Ask for a new account's name and type; creates it. Resolves with the account or null.
+   * o.type: preselected type. o.only: 'crypto' | 'futures' limits the type list.
+   */
   App.newAccountDialog = async function (o) {
     o = o || {};
+    const FUT = ['personal', 'evaluation', 'funded', 'sample'];
+    const types = A.TYPES.filter((t) => (o.only === 'crypto' ? t === 'crypto' : o.only === 'futures' ? FUT.includes(t) : true));
+    const fut = { key: 'type', in: FUT };
+    const cry = { key: 'type', in: ['crypto'] };
     const vals = await App.form({
-      title: 'New account',
+      title: o.only === 'crypto' ? 'New crypto account' : 'New account',
       ok: 'Create account',
       fields: [
-        { key: 'name', label: 'Name', placeholder: 'e.g. Apex 50K #2', required: true, caps: 'words' },
-        { key: 'type', label: 'Type', type: 'select', value: o.type || 'evaluation', options: A.TYPES.map((t) => [t, A.TYPE_LABELS[t]]) },
-        { key: 'firm', label: 'Prop firm (optional)', placeholder: 'e.g. Apex, Topstep', caps: 'words' },
-        { key: 'size', label: 'Account size $', type: 'num', value: App.state.settings.accountSize },
+        { key: 'name', label: 'Name', placeholder: o.only === 'crypto' || o.type === 'crypto' ? 'e.g. Bybit, Binance, Wallet' : 'e.g. Apex 50K #2', required: true, caps: 'words' },
+        { key: 'type', label: 'Type', type: 'select', value: o.type || (o.only === 'crypto' ? 'crypto' : 'evaluation'), options: types.map((t) => [t, A.TYPE_LABELS[t]]) },
+        { key: 'firm', label: 'Prop firm (optional)', placeholder: 'e.g. Apex, Topstep', caps: 'words', when: fut },
+        { key: 'size', label: 'Account size $', type: 'num', value: App.state.settings.accountSize, when: fut },
+        { key: 'exchange', label: 'Exchange / wallet (optional)', placeholder: 'e.g. Bybit, Binance, Ledger', caps: 'words', when: cry },
+        { key: 'currency', label: 'Base currency', type: 'select', value: 'USDT', options: A.CURRENCIES, when: cry },
+        { key: 'startBalance', label: 'Starting balance', type: 'num', placeholder: '0.00', when: cry },
+        { key: 'startDate', label: 'Start date', type: 'date', value: App.isoDate(new Date()), when: cry },
       ],
+      note: 'Only names and numbers. This app never asks for seed phrases, private keys or API secrets.',
       validate: (v) =>
         App.state.accounts.some((a) => a.name.toLowerCase() === v.name.toLowerCase())
           ? 'You already have an account with that name'
-          : !(v.size > 0)
+          : v.type !== 'crypto' && !(v.size > 0)
             ? 'Enter the account size'
-            : '',
+            : v.type === 'crypto' && v.startBalance != null && v.startBalance < 0
+              ? 'The starting balance can’t be negative'
+              : T.looksLikeSecret(v.name) || T.looksLikeSecret(v.exchange) || T.looksLikeSecret(v.firm)
+                ? T.SECRET_MESSAGE
+                : '',
     });
     if (!vals) return null;
+    if (vals.type === 'crypto') {
+      const acc = App.createAccount(Object.assign(vals, { startBalance: vals.startBalance || 0 }));
+      App.toast('Created ' + acc.name);
+      return acc;
+    }
     // A standard size (25K/50K/100K/150K) starts with that preset's prop-firm rules; edit them in Settings.
     const preset = Object.values(window.TradeStats.PROP_PRESETS).find((p) => p.startBalance === vals.size);
     if (preset) vals.rules = { maxDrawdown: preset.maxDrawdown, profitTarget: preset.profitTarget, dailyLossLimit: preset.dailyLossLimit, ddType: 'eod' };
@@ -256,14 +297,24 @@
       const accs = A.scopeAccounts(st.accounts, { account: A.ALL, includeSample: v.includeSample });
       let n = 0;
       let net = 0;
+      let cnet = 0;
+      let cn = 0;
       for (const a of accs) {
         const t = totals[a.id];
-        if (t) {
-          n += t.n;
-          net += t.net;
-        }
+        if (!t) continue;
+        n += t.n;
+        if (A.isCryptoAccount(a)) {
+          cnet += t.net;
+          cn++;
+        } else net += t.net;
       }
-      return { sub: `${accs.length} account${accs.length === 1 ? '' : 's'} · ${fmt.int(n)} trades${v.includeSample ? ' · incl. sample' : ' · sample excluded'}`, net, n };
+      return { sub: `${accs.length} account${accs.length === 1 ? '' : 's'} · ${fmt.int(n)} trades${v.includeSample ? ' · incl. sample' : ' · sample excluded'}`, net, cnet, cn, n };
+    };
+    const allRight = (l) => {
+      if (!l.n) return '';
+      if (!l.cn) return `<span class="pr-net ${App.cls(l.net)}">${fmt.usd(l.net, { sign: true, d: 0 })}</span>`;
+      if (v.combineCurrencies) return `<span class="pr-net ${App.cls(l.net + l.cnet)}">${fmt.usd(l.net + l.cnet, { sign: true, d: 0 })}</span>`;
+      return `<span class="pr-net two"><span class="${App.cls(l.net)}">${fmt.usd(l.net, { sign: true, d: 0 })}</span><span class="${App.cls(l.cnet)}">${fmt.money(l.cnet, 'USDT', { sign: true, d: 0 })}</span></span>`;
     };
     const al = allLine();
     const active = st.accounts.filter((a) => !a.archived);
@@ -274,7 +325,7 @@
         label: 'All accounts (combined)',
         sub: al.sub,
         dot: App.accountDot(null),
-        right: al.n ? `<span class="pr-net ${App.cls(al.net)}">${fmt.usd(al.net, { sign: true, d: 0 })}</span>` : '',
+        right: allRight(al),
         on: v.account === A.ALL,
       },
     ]
@@ -282,11 +333,13 @@
       .concat(archived.map((a) => Object.assign(App.accountItem(a, v.account === a.id), { archived: true })));
 
     const hasSample = st.accounts.some(A.isSampleAccount);
+    const hasCrypto = st.accounts.some(A.isCryptoAccount) && st.accounts.some((a) => !A.isCryptoAccount(a) && !A.isSampleAccount(a));
     App.pick({
       title: 'Show account',
       items,
       html: `
         ${hasSample ? `<label class="check switch-row"><input type="checkbox" id="inc-sample"${v.includeSample ? ' checked' : ''}> Include sample accounts in “All accounts”</label>` : ''}
+        ${hasCrypto ? `<label class="check switch-row"><input type="checkbox" id="combine-cur"${v.combineCurrencies ? ' checked' : ''}> Combine futures (USD) and crypto (USDT) totals, USDT = USD</label>` : ''}
         <button type="button" class="btn btn-block" id="manage-acc">Manage accounts</button>`,
       cancel: 'Close',
       onMount(api) {
@@ -299,17 +352,25 @@
           inc.addEventListener('change', () => {
             v.includeSample = inc.checked;
             App.saveView();
-            const l = allLine();
-            const row = rows[0];
-            row.querySelector('small').textContent = l.sub;
-            const net = row.querySelector('.pr-net');
-            if (net) {
-              net.textContent = fmt.usd(l.net, { sign: true, d: 0 });
-              net.className = 'pr-net ' + App.cls(l.net);
-            }
-            row.querySelector('.acct-dot').outerHTML = App.accountDot(null);
-            if (v.account === A.ALL) App.rerender();
+            repaintAll();
           });
+        const comb = api.root.querySelector('#combine-cur');
+        if (comb)
+          comb.addEventListener('change', () => {
+            v.combineCurrencies = comb.checked;
+            App.saveView();
+            repaintAll();
+          });
+        function repaintAll() {
+          const l = allLine();
+          const row = rows[0];
+          row.querySelector('small').textContent = l.sub;
+          const net = row.querySelector('.pr-net');
+          if (net) net.outerHTML = allRight(l) || '';
+          else if (l.n) row.querySelector('.pr-main').insertAdjacentHTML('afterend', allRight(l));
+          row.querySelector('.acct-dot').outerHTML = App.accountDot(null);
+          if (v.account === A.ALL) App.rerender();
+        }
         api.root.querySelector('#manage-acc').addEventListener('click', () => {
           api.close(null);
           location.hash = '#/settings?focus=accounts';

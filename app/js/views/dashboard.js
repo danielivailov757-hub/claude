@@ -115,6 +115,15 @@
     `<div class="kpi"><div class="label">${label}</div><div class="value ${cls || ''}">${value}</div>${sub ? `<div class="sub">${sub}</div>` : ''}</div>`;
 
   function render(el) {
+    const acc = App.currentAccount();
+    // Crypto accounts (or "All accounts" switched to Crypto) get the crypto dashboard.
+    if (App.family() === 'crypto') {
+      el.innerHTML = (acc ? '' : App.totalsCard() + App.familySeg('crypto')) + '<div id="cdash"></div>';
+      App.wireTotals(el);
+      App.cryptoDashboard(App.$('#cdash', el), acc ? [acc] : App.scopeCryptoAccounts());
+      return;
+    }
+    App.cryptoLeave();
     if (!App.scoped().length) {
       el.innerHTML = emptyState();
       wireEmpty(el);
@@ -123,7 +132,8 @@
     const st = App.state.settings;
     const size = App.scopeSize();
     const trades = App.filtered();
-    el.innerHTML = sampleNote() + '<div id="dash-filters"></div><div id="dash-body"></div>';
+    el.innerHTML = (acc ? '' : App.totalsCard() + App.familySeg('futures')) + sampleNote() + '<div id="dash-filters"></div><div id="dash-body"></div>';
+    App.wireTotals(el);
     wireEmpty(el);
     App.filterBar(App.$('#dash-filters', el), () => App.rerender(), fmt.int(trades.length) + ' trades');
     const body = App.$('#dash-body', el);
@@ -256,5 +266,5 @@
       </section>`;
   }
 
-  App.views.dashboard = { title: 'Dashboard', scoped: true, render };
+  App.views.dashboard = { title: 'Dashboard', scoped: true, render, leave: () => App.cryptoLeave() };
 })();

@@ -96,7 +96,23 @@
 
   /* ---------------- Eval sim ---------------- */
 
+  /** Prop-firm evaluations are a futures thing: a crypto account gets a pointer instead. */
+  function cryptoNotice(body) {
+    const acc = App.currentAccount();
+    body.innerHTML = `<section class="card empty">${App.emptyIcon('target')}<h2>Prop Sim is for futures accounts</h2>
+      <p>“${esc(acc.name)}” is a crypto account. Evaluations and multi-account sims replay futures trades against prop-firm rules. The What-if tab works for any win rate and R.</p>
+      <div class="stack"><button class="btn btn-primary btn-block" data-whatif>Open What-if</button><button class="btn btn-block" data-switch>Switch account</button><a class="btn btn-block" href="#/dashboard">Crypto dashboard</a></div></section>`;
+    App.$('[data-whatif]', body).addEventListener('click', () => {
+      const p = ensure();
+      p.tab = 'whatif';
+      App.saveProp();
+      App.rerender();
+    });
+    App.$('[data-switch]', body).addEventListener('click', () => App.openAccountSheet());
+  }
+
   function renderEval(body, p) {
+    if (App.cryptoMode()) return cryptoNotice(body);
     const info = tradesInfo();
     const instruments = Object.keys(App.state.settings.instruments);
     if (!App.scoped().length) {
@@ -112,7 +128,7 @@
     const cur = App.currentAccount();
     const rank = { evaluation: 0, funded: 1, personal: 2, sample: 3 };
     const ruleAccounts = App.activeAccounts()
-      .filter((a) => a === cur || !App.A.isSampleAccount(a))
+      .filter((a) => (a === cur || !App.A.isSampleAccount(a)) && !App.isCrypto(a))
       .sort((a, b) => (b === cur) - (a === cur) || rank[a.type] - rank[b.type]);
     body.innerHTML = `
       <div id="pf"></div>
@@ -314,6 +330,7 @@
   /* ---------------- Multi-account ---------------- */
 
   function renderMulti(body, p) {
+    if (App.cryptoMode()) return cryptoNotice(body);
     const info = tradesInfo();
     if (!App.scoped().length) return renderEval(body, p);
     body.innerHTML = `
